@@ -6,7 +6,7 @@
 
 <p align="center">
   Message people, not networks.<br>
-  Trusted, private messaging over whatever path is up: LoRa, IRC, the internet, Bluetooth or sound.
+  Trusted, private messaging over whatever path is up: LoRa, IRC, the internet, Bluetooth, sound, or anything else you wire in.
 </p>
 
 <p align="center">
