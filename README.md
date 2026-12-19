@@ -1,10 +1,79 @@
-# anypath
+<p align="center">
+  <img src="assets/logo.svg" width="112" alt="anypath">
+</p>
 
-Every way a device can reach someone: which carriers are up, what each can carry, who each can reach now, and which to use for a message.
+<h1 align="center">anypath</h1>
+
+<p align="center">
+  Message people, not networks.<br>
+  Trusted, private messaging over whatever path is up: LoRa, IRC, the internet, Bluetooth or sound.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Drache93/anypath/actions/workflows/integrate.yml"><img src="https://github.com/Drache93/anypath/actions/workflows/integrate.yml/badge.svg" alt="Integrate"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/runs%20on-Bare-0f172a" alt="Runs on Bare">
+</p>
+
+<p align="center">
+  <a href="#why">Why</a> ·
+  <a href="#carriers">Carriers</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#security-and-trust">Security and trust</a> ·
+  <a href="#api">API</a> ·
+  <a href="#where-its-going">Where it's going</a>
+</p>
+
+anypath is a library for mesh and off-grid messaging clients. You hand it every way the device has of reaching someone (a Meshtastic radio, an IRC connection, a Hyperswarm, a Bluetooth swarm, a speaker and a microphone) and it tells you which of them are up, what each can carry, who each reaches right now, and which one to use for a message. One person, one conversation, whichever path carried each line.
 
 ```
 npm install anypath
 ```
+
+## Why
+
+Most mesh clients are built around one network. The Meshtastic app talks to your radio, an IRC client talks to the bridge, Bitchat talks to its own Bluetooth mesh, and a Nostr client talks to relays, so the same mate ends up spread across four apps and you're the one working out which of them will actually get a message to them today. When you walk out of range of the nearest node, the radio app can only tell you the message failed.
+
+A client should do that work for you. The radio is the best path when it works, since it needs no internet and no phone signal, but it often doesn't: you're out of range, the channel's busy, or the public mesh is full of MQTT noise. Most of the time there's another way through, and anypath is the piece that knows about all of them at once.
+
+It's built on a few rules that I think every mesh client should follow, and that are easy to get wrong when you bolt a second network onto a radio app:
+
+- **One message goes one way.** anypath never sends the same message over two paths. Bridges already copy LoRa onto IRC and back, so sending both ways means everyone on a stock client sees it twice, and it burns airtime the whole mesh shares.
+- **It never falls back behind your back.** If a radio message isn't delivered, `send` says so and lists the other ways in `next`; retrying over IRC or Nostr is the user's choice, because they know whether it was urgent and the library doesn't.
+- **It knows before it sends.** Every carrier says how many bytes it takes, whether it can address one person, whether it gets receipts and whether it's encrypted, so a client can show what will work before the user hits send, and something too long fails at once with `TOO_LONG` instead of being chopped up on air.
+- **Nobody else has to install anything.** Each carrier speaks its network's own protocol, so the people you write to keep their stock Meshtastic app, IRC client or Nostr app.
+- **Private talk on private paths.** Public channels are for finding people and local news; anything meant for one person goes on a path that's encrypted end to end. See [Security and trust](#security-and-trust).
+
+```mermaid
+flowchart LR
+  app["Your app<br/>(contacts, threads, UI)"] --> anypath["anypath<br/>options · route · send · peers"]
+  anypath --> lora["LoRa<br/>Meshtastic radio"]
+  anypath --> irc["IRC<br/>server + mesh bridge"]
+  anypath --> swarm["Hyperswarm<br/>internet, P2P"]
+  anypath --> ble["Bluetooth<br/>ble-swarm"]
+  anypath --> wave["Sound<br/>wave-replicator"]
+  anypath -. next .-> nostr["Nostr<br/>NIP-17 DMs"]
+```
+
+It doesn't touch hardware or sockets itself. The app connects the radio, the IRC client or the swarm, however it likes, and hands it to a carrier, which is why the whole thing tests with fakes and runs the same on a phone and a desktop.
+
+## Carriers
+
+| Carrier               | Reaches                                    | Text in one message | Receipts                              | Encrypted end to end                            |
+| --------------------- | ------------------------------------------ | ------------------- | ------------------------------------- | ----------------------------------------------- |
+| **LoRa** (Meshtastic) | Nodes the radio has heard in the window    | 200 B               | `delivered` (DM), `relayed` (channel) | DMs on firmware 2.5+; channels use a shared key |
+| **IRC**               | Anyone with a nick, mesh users via bridges | 400 B               | none, ends `sent`                     | no                                              |
+| **Hyperswarm**        | Peers online, by public key                | 64 KB, files too    | `delivered`                           | yes                                             |
+| **Bluetooth**         | Peers in the room, over ble-swarm          | 4 KB, files to 1 MB | `delivered`                           | yes                                             |
+| **Sound**             | Whoever is listening in the room           | 1 KB, or 64 B Morse | none, ends `sent`                     | no                                              |
+| **Nostr** (next)      | Anyone with an npub, via relays            | about 16 KB         | from apps that send them              | yes, NIP-17 gift wraps                          |
+
+The numbers come from each carrier's `caps`, and the Bluetooth and sound ones are guesses until they're measured between two real phones.
+
+- **LoRa** works through a [bare-meshtastic](https://github.com/holepunchto/bare-meshtastic) `Client`. A node counts as reachable while any packet has been heard from the mesh in the window (a message, a position, telemetry), so nodes count as heard even when nobody's talking. Signal and hop count show up in `peers()`.
+- **IRC** works through any client with the small `Irc` shape in `lib/types.ts`. Bridges that put mesh users on IRC as `name|mt` (Meshtastic), `name|mc` (MeshCore) or `name|bc` (Bitchat) are recognised, and the network shows in each peer's `detail`, so a DM to a node over IRC is just a message to that nick.
+- **Hyperswarm** and **Bluetooth** are both `StreamCarrier`s: messages on their own protomux channel, each answered when it arrives, and every connection also handed to the app for replication (a Corestore, a drive, an Autobase).
+- **Sound** goes through [wave-replicator](https://github.com/holepunchto/wave-replicator): an inaudible broadcast, Morse that people can hear, or small cores replicated over the air. Nobody knows who's listening, so it only ever reaches a room, and only `maybe`.
 
 ## Usage
 
@@ -18,25 +87,43 @@ const irc = new IrcCarrier()
 const paths = new AnyPath([lora, irc], { prefer: ['lora', 'irc'] })
 
 lora.attach(radio) // a bare-meshtastic Client, once connected
-irc.attach(client) // an Irc, once connecting
+irc.attach(client) // an IRC client, once connecting
 
-const ivan = { channel: false, addresses: { lora: ['!a7c3e91f'], irc: ['ivanp'] } }
+const ana = { channel: false, addresses: { lora: ['!a7c3e91f'], irc: ['ana'] } }
 
-paths.options(ivan) // [{ carrier: 'lora', reach: 'now', caps }, { carrier: 'irc', ... }]
-const sent = paths.send(ivan, { text: 'on the ridge' })
+paths.options(ana) // [{ carrier: 'lora', reach: 'now', caps }, { carrier: 'irc', ... }]
+
+const sent = paths.send(ana, { text: 'on the ridge, back by six' })
 sent.via // 'lora'
-sent.next // ['irc']: what the user can choose if it fails
+sent.next // ['irc']: what the user can pick if it fails
 
-paths.on('sent', (sent) => {}) // a LoRa ack came: delivered, relayed or failed
+paths.on('sent', (sent) => {}) // a LoRa ack came back: delivered, relayed or failed
+paths.on('message', (msg) => {}) // { via, from, text, action }
 paths.peers() // everyone any carrier sees, one entry per someone
 ```
+
+A `Peer` is just a map from carrier name to that person's addresses on it. The app owns who's who (its contacts), and each carrier only ever reads its own addresses, so adding a carrier never changes how contacts are stored.
+
+## Security and trust
+
+The goal is messaging you can trust over whatever path is available, and private by default. Where that stands today:
+
+- **What's encrypted.** Hyperswarm and Bluetooth are Noise streams, end to end. LoRa direct messages are encrypted between radios by Meshtastic firmware 2.5 and later. LoRa channel text is readable by anyone with the channel key, and IRC is readable by the server and any bridge, so every carrier says so in `caps.private` and the app can show it next to the send button.
+- **Checked before it's read.** A message longer than a carrier carries is refused unread: the stream carriers hang up on that peer, as they do on anything that doesn't decode, and sound drops it. A stream message nobody answers in 30 s fails with `TIMEOUT` rather than hanging around forever.
+- **A key per carrier.** Bluetooth should advertise its own key pair, never the one used on the DHT, so being near someone doesn't link you to your internet identity.
+
+And the plan for the rest, which shapes how carriers are added:
+
+- **Public channels stay public.** They're for discovery and local news, plaintext and filtered, where anyone nearby can read and join in. Private talk moves to private paths (Nostr DMs, LoRa DMs, or a private Meshtastic channel whose key only the group has). Encrypting for your contacts on a public channel is a last resort, offered only when no private path gets through, because it's noise to everyone else and costs airtime they share.
+- **Contacts first.** A message from a contact, on any path, opens their conversation. A stranger's goes to a quiet requests pile until it's accepted, and getting there costs them something: proof of work on Nostr, having been heard nearby on LoRa or Bluetooth, or an introduction from one of your contacts. Carriers report what proof a message carries, and the app decides what's enough.
+- **No single point of failure.** DMs go to more than one relay and are read from all of them, and when one path is swamped or down `next` still lists the others, so a flood on one network slows you down rather than cutting you off.
 
 ## API
 
 #### `const paths = new AnyPath(carriers, opts = {})`
 
 - `prefer`: carrier names, in the order to try them. Others come after, as passed.
-- `disabled`: carriers to start turned off.
+- `disabled`: carriers to start turned off, such as sound in a meeting.
 - `identify(carrier, address)`: which someone an address belongs to, or `null`. Groups `peers()`.
 
 #### `paths.list()`
@@ -70,26 +157,49 @@ Everyone any carrier sees: `{ id, name, best, reach, since, via }`, most recentl
 - `message`: a message came in, `{ via, from, text, action }`.
 - `connection (conn, { via, caps })`: a connection to replicate over, from every enabled carrier that replicates. What goes over it is the app's choice (`store.replicate(conn)`, an Autobase, a drive); `caps` says how fast it is.
 
-## Carriers
+### Delivery states
 
-A carrier implements `Carrier` in `lib/types.ts`: `name`, `state`, `caps`, `live()`, `reaches(peer)`, `send(peer, out)`, `peers()`, and the `update` and `sent` events.
+| Path                  | States                                                                      |
+| --------------------- | --------------------------------------------------------------------------- |
+| LoRa direct           | `sending` → `delivered` or `failed`                                         |
+| LoRa channel          | `sending` → `relayed` (another radio repeated it, nothing more) or `failed` |
+| IRC                   | `sent`, since IRC has no receipts                                           |
+| Hyperswarm, Bluetooth | `sending` → `delivered` once the peer answers, or `failed` with `TIMEOUT`   |
+| Sound                 | `sent` once it's played                                                     |
 
-- `LoraCarrier(heard)`: Meshtastic, through a bare-meshtastic `Client` (the `Radio` slice in `lib/types.ts`). `heard` says when each node was last heard (`since`, `any`, `toJSON`). Reaches a node the radio knows while any node is heard in the window. Direct messages end `delivered`, channel ones `relayed`.
-- `IrcCarrier()`: IRC, through any client with the `Irc` shape in `lib/types.ts` (`ready`, `nick`, `privmsg`, `action` and its events). Nicks a mesh bridge names `name|mt`, `name|mc` or `name|bc` show their network in `detail`. Reaches anyone with a nick while logged in; sends end `sent`.
-- `HyperswarmCarrier(swarm, { modes })`: a Hyperswarm. Reaches whoever is connected, by public key (hex); carries anything.
-- `BleCarrier(bt, { modes, pipe, maxReplicate })`: a ble-swarm. The same, in the room. `pipe` sets the throughput it reports (gatt is slower), `maxReplicate` (1 MB) the largest thing worth replicating.
+### Carrier constructors
 
-- `WaveCarrier({ broadcast, morse, replicator }, { prefer })`: sound, through wave-replicator's `Broadcast`, `MorseBroadcast` and `WaveReplicator` on one `Air`, each optional. It reaches only a room (a channel), and only `maybe`: nobody knows who is listening. Text goes as a broadcast (about 1 KB, inaudible) or, with `prefer: 'morse'` or no broadcast, as Morse people can hear; it's `sent` once played. The replicator's connections take small cores (`conn.replicate(store)`), 4 KB at most.
+- `LoraCarrier(heard)`: `heard` says when each node was last heard (`since`, `any`, `toJSON`). Reaches a node the radio knows while any node is heard in the window.
+- `IrcCarrier()`: reaches anyone with a nick while logged in.
+- `HyperswarmCarrier(swarm, { modes })`: reaches whoever is connected, by public key (hex).
+- `BleCarrier(bt, { modes, pipe, maxReplicate })`: the same over ble-swarm. `pipe` sets the throughput it reports (`gatt` is slower than `l2cap`), `maxReplicate` (1 MB) the largest thing worth replicating.
+- `WaveCarrier({ broadcast, morse, replicator }, { prefer })`: wave-replicator's `Broadcast`, `MorseBroadcast` and `WaveReplicator` on one `Air`, each optional. Text goes as a broadcast, or as Morse with `prefer: 'morse'` or no broadcast. The replicator's connections take small cores, 4 KB at most.
 
-Both stream carriers are `StreamCarrier` (`anypath/stream`) with their own caps, and take `timeout` (30 s): a message nobody answers in that time has `failed` with `TIMEOUT`. `modes` is `['text', 'replicate']` by default: messages go on their own protomux channel (`anypath/text`), each answered once it arrives (`delivered`), and every connection is also handed out for replication. Take `'text'` or `'replicate'` away to use a carrier for only one.
+Both stream carriers take `timeout` (30 s) and `modes`, which is `['text', 'replicate']` by default; take one away to use a carrier for only messages or only replication.
 
-What a peer sends is checked before it's read. A message longer than the carrier carries (`caps.text`, in bytes) fails at once with `TOO_LONG`, and one coming in is refused unread: the stream carriers hang up on that peer, as they do on anything that doesn't decode, and sound drops it. Hyperswarm and Bluetooth should each have their own key pair, so the one Bluetooth advertises is never the DHT's.
+### Writing a carrier
+
+A carrier implements `Carrier` from `lib/types.ts`: `name`, `state`, `caps`, `live()`, `reaches(peer)`, `send(peer, out)`, `peers()`, and the `update` and `sent` events. It takes the smallest slice of a client it needs (see `Radio`, `Irc` and `Heard`) rather than the client itself, so it works with anything of that shape and tests against a fake. Each one gets a subpath export, a section here and its own test file.
+
+## Where it's going
+
+- **Nostr** is next: private messages as standard NIP-17 gift wraps over relays the user picks, readable by any Nostr client, with relays holding messages for people who are offline.
+- **Bitchat** after that, through its Nostr location channels and its frames over Meshtastic.
+- **Proofs for strangers** (work, being nearby, an introduction) reported by each carrier, as above.
+- **Real numbers** for Bluetooth and sound, measured between two phones.
+
+anypath came out of [ekho](https://github.com/Casaide/ekho), a LoRa-first messenger for phones and desktops, which is the first app built on it.
 
 ## Tests
 
-`npm test` runs them with brittle on Bare; `npm run test:node` on Node 22.18+, which strips the types itself. `npm run lint` checks formatting and lint, `npm run typecheck` the types.
+```
+npm test            # brittle on Bare
+npm run test:node   # brittle on Node 22.18+
+npm run lint        # prettier --check . && lunte
+npm run typecheck   # tsc --noEmit
+```
 
-Each module is TypeScript with erasable syntax only, imported as is: Bare strips the types, so there's no build step. Node strips them in this repo but not from `node_modules`, so as a dependency anypath is for Bare apps.
+Every carrier is tested through fakes of the outside world (a radio, an IRC client, a swarm, the air), the way an app would call it. Each module is TypeScript with erasable syntax only, imported as is: Bare strips the types, so there's no build step. Node strips them in this repo but not from `node_modules`, so as a dependency anypath is for Bare apps.
 
 ## License
 

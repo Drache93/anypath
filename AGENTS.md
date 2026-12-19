@@ -34,6 +34,7 @@ Don't relitigate these without the user.
 | `lib/wave.ts`       | Sound: broadcast, Morse and a small-core replicator                               |
 | `test/`             | brittle tests, one file per module; `test/fake.ts` holds the fakes                |
 | `modules.d.ts`      | Types for dependencies that have none                                             |
+| `assets/logo.svg`   | The logo, used by the README                                                      |
 
 ## Conventions
 
