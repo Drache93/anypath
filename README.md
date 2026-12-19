@@ -44,16 +44,9 @@ It's built on a few rules that I think every mesh client should follow, and that
 - **Nobody else has to install anything.** Each carrier speaks its network's own protocol, so the people you write to keep their stock Meshtastic app, IRC client or Nostr app.
 - **Private talk on private paths.** Public channels are for finding people and local news; anything meant for one person goes on a path that's encrypted end to end. See [Security and trust](#security-and-trust).
 
-```mermaid
-flowchart LR
-  app["Your app<br/>(contacts, threads, UI)"] --> anypath["anypath<br/>options · route · send · peers"]
-  anypath --> lora["LoRa<br/>Meshtastic radio"]
-  anypath --> irc["IRC<br/>server + mesh bridge"]
-  anypath --> swarm["Hyperswarm<br/>internet, P2P"]
-  anypath --> ble["Bluetooth<br/>ble-swarm"]
-  anypath --> wave["Sound<br/>wave-replicator"]
-  anypath -. next .-> nostr["Nostr<br/>NIP-17 DMs"]
-```
+<p align="center">
+  <img src="assets/diagram.svg" width="820" alt="Your app talks to anypath, which talks to LoRa, IRC, Hyperswarm, Bluetooth, sound and, next, Nostr">
+</p>
 
 It doesn't touch hardware or sockets itself. The app connects the radio, the IRC client or the swarm, however it likes, and hands it to a carrier, which is why the whole thing tests with fakes and runs the same on a phone and a desktop.
 
