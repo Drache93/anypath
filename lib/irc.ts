@@ -1,0 +1,199 @@
+import EventEmitter from 'bare-events'
+import type {
+  Caps,
+  CarrierState,
+  Irc,
+  IrcMessage,
+  Outgoing,
+  Peer,
+  Reach,
+  Seen,
+  Sent
+} from './types.ts'
+
+const CAPS: Caps = {
+  // Longer text is split into several lines. Onto a mesh, a bridge
+  // takes 150 bytes at most.
+  text: 400,
+  direct: true,
+  broadcast: true,
+  replicate: false,
+  files: 400,
+  reactions: 'text',
+  replies: 'text',
+  receipts: null,
+  // Online it's fast; onto the mesh, one line per 10 s.
+  throughput: 1000,
+  range: 'internet',
+  private: false
+}
+
+interface Nick {
+  name: string
+  channels: Set<string>
+  // When they last said something, or null if only seen in a channel.
+  spoke: number | null
+}
+
+// IRC, through an Irc client. A peer's addresses are nicks, or the IRC
+// channel for a channel. Sends go straight to `sent`: IRC has no receipts.
+//
+// It knows who's in the channels it's in, and hears who speaks to it.
+//
+// Events: update, sent (Sent).
+export default class IrcCarrier extends EventEmitter {
+  name: string
+  caps: Caps
+  now: () => number
+  irc: Irc | null
+
+  _nicks: Map<string, Nick>
+  _unirc: (() => void) | null
+
+  constructor(opts: { name?: string; now?: () => number } = {}) {
+    super()
+
+    this.name = opts.name ?? 'irc'
+    this.caps = CAPS
+    this.now = opts.now ?? Date.now
+    this.irc = null
+
+    this._nicks = new Map()
+    this._unirc = null
+  }
+
+  get state(): CarrierState {
+    if (this.irc === null) return 'off'
+    return this.irc.ready ? 'on' : 'connecting'
+  }
+
+  // Use an IRC client, connected or connecting. A previous one is let go.
+  attach(irc: Irc): void {
+    if (this._unirc !== null) this._unirc()
+
+    const handlers: Record<string, (...args: any[]) => void> = {
+      ready: () => this.emit('update'),
+      names: (channel: string, nicks: string[]) => {
+        for (const nick of nicks) this._nick(nick).channels.add(channel)
+        this.emit('update')
+      },
+      join: ({ nick, channel }: { nick: string; channel: string }) => {
+        this._nick(nick).channels.add(channel)
+        this.emit('update')
+      },
+      part: ({ nick, channel }: { nick: string; channel: string }) => {
+        this._nick(nick).channels.delete(channel)
+        this.emit('update')
+      },
+      quit: ({ nick }: { nick: string }) => {
+        this._nicks.delete(nick.toLowerCase())
+        this.emit('update')
+      },
+      rename: ({ from, to }: { from: string; to: string }) => {
+        const known = this._nicks.get(from.toLowerCase())
+        this._nicks.delete(from.toLowerCase())
+        if (known !== undefined) this._nicks.set(to.toLowerCase(), { ...known, name: to })
+        this.emit('update')
+      },
+      message: (m: IrcMessage) => {
+        this._nick(m.from).spoke = this.now()
+        this.emit('update')
+      },
+      close: () => this.detach()
+    }
+
+    for (const [event, fn] of Object.entries(handlers)) irc.on(event, fn)
+
+    this.irc = irc
+    this._unirc = () => {
+      for (const [event, fn] of Object.entries(handlers)) irc.off(event, fn)
+    }
+    this.emit('update')
+  }
+
+  detach(): void {
+    if (this._unirc === null) return
+    this._unirc()
+    this._unirc = null
+    this.irc = null
+    this._nicks.clear()
+    this.emit('update')
+  }
+
+  live(): boolean {
+    return this.irc !== null && this.irc.ready
+  }
+
+  // Anyone with a nick, while logged in: a DM to a nick not online fails on
+  // the server, not here, as nobody can see every nick.
+  reaches(peer: Peer): Reach {
+    if ((peer.addresses[this.name] ?? []).length === 0) return 'no'
+    return this.live() ? 'now' : 'maybe'
+  }
+
+  send(peer: Peer, out: Outgoing): Sent {
+    const sent: Sent = {
+      id: 0,
+      via: this.name,
+      state: 'sending',
+      reason: null,
+      address: null,
+      as: 'native',
+      next: []
+    }
+    const nicks = peer.addresses[this.name] ?? []
+
+    if (!this.live()) return fail(sent, 'IRC_OFFLINE')
+    if (nicks.length === 0) return fail(sent, 'NO_NICK')
+
+    sent.address = nicks[0]
+    if (out.action !== undefined) this.irc!.action(sent.address, out.action)
+    else this.irc!.privmsg(sent.address, out.text)
+    sent.state = 'sent'
+    return sent
+  }
+
+  // Everyone in our channels, and anyone who spoke to us since.
+  peers(): Seen[] {
+    const ours = this.irc?.nick.toLowerCase()
+    const seen: Seen[] = []
+    for (const [key, nick] of this._nicks) {
+      if (key === ours) continue
+      seen.push({
+        carrier: this.name,
+        address: nick.name,
+        name: nick.name,
+        // In a channel now counts as heard now.
+        since: nick.channels.size > 0 ? 0 : this.now() - nick.spoke!,
+        reach: this.live() ? 'now' : 'no',
+        detail: { channels: [...nick.channels], network: networkOf(nick.name) }
+      })
+    }
+    return seen
+  }
+
+  _nick(name: string): Nick {
+    const key = name.toLowerCase()
+    let nick = this._nicks.get(key)
+    if (nick === undefined) {
+      nick = { name, channels: new Set(), spoke: null }
+      this._nicks.set(key, nick)
+    }
+    return nick
+  }
+}
+
+// Which network a nick is on: mesh bridges name mesh users `name|mt`
+// (Meshtastic), `name|mc` (MeshCore) or `name|bc` (Bitchat).
+const SUFFIX: Record<string, string> = { mt: 'meshtastic', mc: 'meshcore', bc: 'bitchat' }
+
+function networkOf(nick: string): string {
+  const bar = nick.lastIndexOf('|')
+  return (bar === -1 ? undefined : SUFFIX[nick.slice(bar + 1).toLowerCase()]) ?? 'irc'
+}
+
+function fail(sent: Sent, reason: string): Sent {
+  sent.state = 'failed'
+  sent.reason = reason
+  return sent
+}

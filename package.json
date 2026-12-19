@@ -1,0 +1,61 @@
+{
+  "name": "anypath",
+  "version": "0.1.0",
+  "description": "Every way a device can reach someone: LoRa, IRC, Hyperswarm, Bluetooth and sound, and which to use for a message",
+  "type": "module",
+  "exports": {
+    "./package": "./package.json",
+    ".": "./index.ts",
+    "./types": "./lib/types.ts",
+    "./lora": "./lib/lora.ts",
+    "./irc": "./lib/irc.ts",
+    "./stream": "./lib/stream.ts",
+    "./hyperswarm": "./lib/hyperswarm.ts",
+    "./ble": "./lib/ble.ts",
+    "./wave": "./lib/wave.ts"
+  },
+  "files": [
+    "index.ts",
+    "lib"
+  ],
+  "scripts": {
+    "format": "prettier --write . && lunte --fix",
+    "lint": "prettier --check . && lunte",
+    "typecheck": "tsc --noEmit",
+    "test": "brittle-bare test/*.ts",
+    "test:node": "brittle-node test/*.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Drache93/anypath.git"
+  },
+  "author": "Dominic Cassidy",
+  "license": "Apache-2.0",
+  "bugs": {
+    "url": "https://github.com/Drache93/anypath/issues"
+  },
+  "homepage": "https://github.com/Drache93/anypath#readme",
+  "keywords": [
+    "bare",
+    "meshtastic",
+    "lora",
+    "irc",
+    "hyperswarm",
+    "bluetooth",
+    "p2p"
+  ],
+  "dependencies": {
+    "b4a": "^1.9.1",
+    "bare-events": "^2.10.3",
+    "compact-encoding": "^3.7.1",
+    "protomux": "^3.13.1"
+  },
+  "devDependencies": {
+    "@hyperswarm/secret-stream": "^6.9.2",
+    "brittle": "^4.6.1",
+    "lunte": "^1.8.7",
+    "prettier": "^3.10.3",
+    "prettier-config-holepunch": "^2.0.0",
+    "typescript": "^7.1.2"
+  }
+}

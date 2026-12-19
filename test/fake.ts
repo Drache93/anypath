@@ -1,0 +1,163 @@
+import EventEmitter from 'bare-events'
+import type { Caps, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from '../lib/types.ts'
+
+export const CAPS: Caps = {
+  text: 100,
+  direct: true,
+  broadcast: true,
+  replicate: false,
+  files: 100,
+  reactions: null,
+  replies: null,
+  receipts: null,
+  throughput: 100,
+  range: 'internet',
+  private: false
+}
+
+// A carrier a test drives by hand: who it reaches, whether it's live, and
+// what it saw are set directly; sends are recorded.
+export default class FakeCarrier extends EventEmitter {
+  name: string
+  state: CarrierState
+  caps: Caps
+  reach: Record<string, Reach>
+  isLive: boolean
+  seen: Seen[]
+  sends: { peer: Peer; out: Outgoing }[]
+
+  constructor(name: string, opts: { caps?: Partial<Caps>; live?: boolean } = {}) {
+    super()
+    this.name = name
+    this.state = 'on'
+    this.caps = { ...CAPS, ...opts.caps }
+    this.reach = {}
+    this.isLive = opts.live ?? true
+    this.seen = []
+    this.sends = []
+  }
+
+  live(): boolean {
+    return this.isLive
+  }
+
+  reaches(peer: Peer): Reach {
+    const address = peer.addresses[this.name]?.[0]
+    return address === undefined ? 'no' : (this.reach[address] ?? 'no')
+  }
+
+  send(peer: Peer, out: Outgoing): Sent {
+    this.sends.push({ peer, out })
+    return {
+      id: 0,
+      via: this.name,
+      state: 'sent',
+      reason: null,
+      address: peer.addresses[this.name]?.[0] ?? null,
+      as: 'native',
+      next: []
+    }
+  }
+
+  peers(): Seen[] {
+    return this.seen
+  }
+
+  see(address: string, since: number, reach: Reach = 'now', name: string | null = null): void {
+    this.seen.push({ carrier: this.name, address, name, since, reach, detail: {} })
+  }
+}
+
+export function peer(addresses: Record<string, string[]>, channel = false): Peer {
+  return { channel, addresses }
+}
+
+export function clock(start = 1000): { now: () => number; tick: (ms: number) => void } {
+  let time = start
+  return { now: () => time, tick: (ms) => (time += ms) }
+}
+
+// A radio a test drives: sends are recorded, messages and acks emitted.
+export class FakeRadio extends EventEmitter {
+  id: string
+  nodes?: Map<number, { user: unknown }>
+  sent: { text: string; opts: { to?: number; id?: number; wantAck?: boolean; channel?: number } }[]
+
+  constructor() {
+    super()
+    this.id = '!e2f4a910'
+    this.sent = []
+  }
+
+  send(
+    text: string,
+    opts: { to?: number; id?: number; wantAck?: boolean; channel?: number } = {}
+  ): boolean {
+    this.sent.push({ text, opts })
+    return true
+  }
+}
+
+// When each node was last heard, on a test's clock.
+export class FakeHeard {
+  window: number
+  now: () => number
+  last: Map<string, number>
+
+  constructor(opts: { window: number; now: () => number }) {
+    this.window = opts.window
+    this.now = opts.now
+    this.last = new Map()
+  }
+
+  mark(node: string): void {
+    this.last.set(node, this.now())
+  }
+
+  since(node: string): number {
+    const last = this.last.get(node)
+    return last === undefined ? Infinity : this.now() - last
+  }
+
+  any(): boolean {
+    for (const node of this.last.keys()) if (this.since(node) <= this.window) return true
+    return false
+  }
+
+  toJSON(): Record<string, number> {
+    return Object.fromEntries(this.last)
+  }
+}
+
+// An IRC client as the server would drive it: what it sends is recorded as
+// raw lines, and a test plays the server's side by emitting events.
+export class FakeIrc extends EventEmitter {
+  nick: string
+  ready: boolean
+  lines: string[]
+
+  constructor(nick: string) {
+    super()
+    this.nick = nick
+    this.ready = false
+    this.lines = []
+  }
+
+  welcome(): void {
+    this.ready = true
+    this.emit('ready')
+  }
+
+  close(): void {
+    this.ready = false
+    this.emit('close')
+  }
+
+  privmsg(target: string, text: string): void {
+    this.lines.push('PRIVMSG ' + target + ' :' + text)
+  }
+
+  action(target: string, text: string): void {
+    this.privmsg(target, '\x01ACTION ' + text + '\x01')
+  }
+}

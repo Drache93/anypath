@@ -1,0 +1,185 @@
+import EventEmitter from 'bare-events'
+import b4a from 'b4a'
+import type { Carrier, Caps, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './lib/types.ts'
+
+export interface Option {
+  carrier: string
+  reach: Reach
+  caps: Caps
+}
+
+export interface CarrierInfo {
+  name: string
+  state: CarrierState
+  live: boolean
+  enabled: boolean
+  caps: Caps
+  peers: number
+}
+
+// One entry per someone, across carriers: the app says which addresses are
+// the same someone with `identify`.
+export interface PeerInfo {
+  id: string
+  name: string | null
+  // The carrier that would reach them first, if any can.
+  best: string | null
+  reach: Reach
+  // Most recently heard, on any carrier.
+  since: number
+  via: Seen[]
+}
+
+export interface AnyPathOptions {
+  // Order to try carriers in; carriers not named come after, as passed.
+  prefer?: string[]
+  // Carriers to start turned off, such as sound in a meeting.
+  disabled?: string[]
+  // Which someone an address belongs to, or null for a stranger.
+  identify?: (carrier: string, address: string) => string | null
+}
+
+const RANK: Record<Reach, number> = { now: 0, maybe: 1, no: 2 }
+
+// Every way this device can reach someone: which are up, what each can do,
+// and which to use for a message. One message goes over one carrier; the
+// caller names it or takes the best, and chooses what to do if it fails.
+//
+// Events: update (any carrier's state or peers changed), sent (Sent),
+// message (Incoming), connection (conn, { via, caps }) for replication:
+// what goes over it is the app's choice.
+export default class AnyPath extends EventEmitter {
+  carriers: Carrier[]
+  identify: (carrier: string, address: string) => string | null
+
+  _disabled: Set<string>
+
+  constructor(carriers: Carrier[], opts: AnyPathOptions = {}) {
+    super()
+
+    const prefer = opts.prefer ?? []
+    const rank = (c: Carrier) => {
+      const i = prefer.indexOf(c.name)
+      return i === -1 ? prefer.length : i
+    }
+
+    this.carriers = [...carriers].sort((a, b) => rank(a) - rank(b))
+    this.identify = opts.identify ?? (() => null)
+
+    this._disabled = new Set(opts.disabled)
+
+    for (const carrier of this.carriers) {
+      carrier.on('update', () => this.emit('update'))
+      carrier.on('sent', (sent) => this.emit('sent', sent))
+      carrier.on('message', (msg) => this.emit('message', msg))
+      carrier.on('connection', (conn, info) => {
+        if (this.enabled(carrier.name)) this.emit('connection', conn, info)
+      })
+    }
+  }
+
+  get(name: string): Carrier | null {
+    return this.carriers.find((c) => c.name === name) ?? null
+  }
+
+  // Turn a carrier on or off without removing it. A carrier turned off is
+  // offered for nothing and is never the route; its peers are still listed.
+  enable(name: string, on: boolean): void {
+    if (on) this._disabled.delete(name)
+    else this._disabled.add(name)
+    this.emit('update')
+  }
+
+  enabled(name: string): boolean {
+    return !this._disabled.has(name)
+  }
+
+  // Every carrier, as the app shows them.
+  list(): CarrierInfo[] {
+    return this.carriers.map((c) => ({
+      name: c.name,
+      state: c.state,
+      live: c.live(),
+      enabled: this.enabled(c.name),
+      caps: c.caps,
+      peers: c.peers().length
+    }))
+  }
+
+  // The carriers that could take a message to `peer`, best first: those
+  // that reach them now, then those that might, each in preferred order.
+  // `size` leaves out carriers whose messages are too short.
+  options(peer: Peer, opts: { size?: number } = {}): Option[] {
+    const size = opts.size ?? 0
+    const options: Option[] = []
+    for (const carrier of this.carriers) {
+      if (!this.enabled(carrier.name)) continue
+      if (carrier.caps.text < size || carrier.caps.text === 0) continue
+      const reach = carrier.reaches(peer)
+      if (reach !== 'no') options.push({ carrier: carrier.name, reach, caps: carrier.caps })
+    }
+    // Stable, so preferred order holds within each reach.
+    return options.sort((a, b) => RANK[a.reach] - RANK[b.reach])
+  }
+
+  // The first carrier that is up to reach anyone, else the last one: where a
+  // message goes when no option fits, so it fails there with a reason. Null
+  // with every carrier turned off.
+  route(): string | null {
+    const on = this.carriers.filter((c) => this.enabled(c.name))
+    return (on.find((c) => c.live()) ?? on.at(-1))?.name ?? null
+  }
+
+  // Send over `via`, or the best option, or the route. The result carries
+  // the remaining options in `next`.
+  send(peer: Peer, out: Outgoing, opts: { via?: string } = {}): Sent {
+    const options = this.options(peer, { size: b4a.byteLength(out.text) })
+    const via = opts.via ?? options[0]?.carrier ?? this.route()
+    if (via === null) return noCarrier()
+    const sent = this.get(via)!.send(peer, out)
+    sent.next = options.map((o) => o.carrier).filter((name) => name !== via)
+    return sent
+  }
+
+  // Everyone any carrier sees, one entry per someone, most recently heard
+  // first.
+  peers(): PeerInfo[] {
+    const byId = new Map<string, PeerInfo>()
+
+    for (const carrier of this.carriers) {
+      const enabled = this.enabled(carrier.name)
+      for (const seen of carrier.peers()) {
+        const id = this.identify(seen.carrier, seen.address) ?? seen.carrier + ':' + seen.address
+        let info = byId.get(id)
+        if (info === undefined) {
+          info = { id, name: null, best: null, reach: 'no', since: Infinity, via: [] }
+          byId.set(id, info)
+        }
+        info.via.push(seen)
+        info.name ??= seen.name
+        info.since = Math.min(info.since, seen.since)
+        // Carriers come in preferred order, so the first best reach wins.
+        if (enabled && RANK[seen.reach] < RANK[info.reach]) {
+          info.reach = seen.reach
+          info.best = seen.carrier
+        }
+      }
+    }
+
+    return [...byId.values()].sort((a, b) => a.since - b.since)
+  }
+}
+
+function noCarrier(): Sent {
+  return {
+    id: 0,
+    via: null,
+    state: 'failed',
+    reason: 'NO_CARRIER',
+    address: null,
+    as: 'native',
+    next: []
+  }
+}
+
+export type * from './lib/types.ts'
