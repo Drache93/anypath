@@ -9,6 +9,7 @@ export interface Log<T> {
   append(value: T): Promise<unknown>
   get(index: number): Promise<T>
   on(event: 'append', listener: () => void): unknown
+  off(event: 'append', listener: () => void): unknown
 }
 
 // A send another device asked of this one: it holds the carrier, the other
@@ -45,6 +46,11 @@ export type Record =
 // it's in their cores already.
 //
 // Events: done (device, index), once a device's outbox has been read that far.
+type Listens = {
+  on(name: string, fn: (...args: any[]) => void): unknown
+  off(name: string, fn: (...args: any[]) => void): unknown
+}
+
 export class Recorder extends EventEmitter {
   paths: AnyPath
   log: Log<Record>
@@ -55,6 +61,8 @@ export class Recorder extends EventEmitter {
   _tail: Promise<unknown>
   _carriers: Map<string, string>
   _timer: ReturnType<typeof setTimeout> | null
+  _closed: boolean
+  _off: (() => void)[]
   _at: number
 
   constructor(paths: AnyPath, log: Log<Record>, opts: { now?: () => number; every?: number } = {}) {
@@ -69,17 +77,19 @@ export class Recorder extends EventEmitter {
     this._carriers = new Map()
     this._timer = null
     this._at = -Infinity
+    this._closed = false
+    this._off = []
 
-    paths.on('message', (msg) => {
+    this._on(paths, 'message', (msg) => {
       const message = msg as Incoming
       if (message.at !== undefined) return
       this._append({ type: 'message', at: this.now(), message })
     })
-    paths.on('sent', (s) => {
+    this._on(paths, 'sent', (s) => {
       const sent = s as Sent
       if (!this._remote(sent.via)) this._sent(sent)
     })
-    paths.on('update', () => this._update())
+    this._on(paths, 'update', () => this._update())
     this._carrierRecords()
   }
 
@@ -91,15 +101,16 @@ export class Recorder extends EventEmitter {
     const read = async () => {
       if (reading) return
       reading = true
-      while (done < outbox.length) {
+      while (!this._closed && done < outbox.length) {
         const ask = await outbox.get(done)
+        if (this._closed) break
         done++
         if (valid(ask)) this._ask({ ...ask, from: device })
         this.emit('done', device, done)
       }
       reading = false
     }
-    outbox.on('append', read)
+    this._on(outbox, 'append', read)
     read()
   }
 
@@ -107,9 +118,18 @@ export class Recorder extends EventEmitter {
     return this._tail
   }
 
+  // Stops listening and following: nothing more is written or asked.
   close(): void {
+    this._closed = true
     if (this._timer !== null) clearTimeout(this._timer)
     this._timer = null
+    for (const off of this._off) off()
+    this._off = []
+  }
+
+  _on(emitter: Listens, name: string, fn: (...args: any[]) => void): void {
+    emitter.on(name, fn)
+    this._off.push(() => emitter.off(name, fn))
   }
 
   _ask(ask: Ask): void {
