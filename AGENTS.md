@@ -19,6 +19,7 @@ Don't relitigate these without the user.
 5. **Delivery states:** LoRa direct `sending -> delivered | failed`, LoRa channel `sending -> relayed | failed` (another radio repeated it), IRC `sent` (no receipts), stream carriers `delivered` once the peer answers, sound `sent` once played.
 6. **Checked before read.** Anything longer than a carrier carries fails at once with `TOO_LONG` going out and is refused unread coming in.
 7. **No build step.** Modules are TypeScript with erasable syntax only, imported as is; Bare strips the types.
+8. **History is peer to peer.** A client is kept on an always-on device you trust (`Keeper`) and every other device replays its log (`Kept`); history is accepted only from a log whose key your state already knows, as `docs/history.md` sets out. No bouncer or server history in anypath.
 
 ## Layout
 
@@ -32,6 +33,8 @@ Don't relitigate these without the user.
 | `lib/hyperswarm.ts` | `StreamCarrier` with Hyperswarm's caps                                            |
 | `lib/ble.ts`        | `StreamCarrier` with ble-swarm's caps                                             |
 | `lib/wave.ts`       | Sound: broadcast, Morse and a small-core replicator                               |
+| `lib/keep.ts`       | `Keeper` and `Kept`: a client kept on an always-on device, its log the history    |
+| `docs/history.md`   | History from trusted devices, then trusted contacts: design and trust rules       |
 | `test/`             | brittle tests, one file per module; `test/fake.ts` holds the fakes                |
 | `modules.d.ts`      | Types for dependencies that have none                                             |
 | `assets/logo.svg`   | The logo, used by the README                                                      |
@@ -62,6 +65,7 @@ npm run typecheck   # tsc --noEmit
   - `nostr-tools` runs on Bare once `bare-encoding/global` and `bare-crypto/global` are loaded (it needs `TextEncoder`, `TextDecoder` and `crypto.getRandomValues`). `#nostr-globals` in `package.json` loads them on Bare only.
   - `nip17.unwrapEvent` already refuses a seal with a bad signature or a rumor whose `pubkey` isn't the seal's. It does not check the outer wrap's signature: the carrier must call `verifyEvent` on every wrap first.
   - The relay conversation (NIP-01 with NIP-42 auth) is a few JSON frames over `bare-ws`, so the carrier takes a socket slice like `Irc`, not `nostr-tools`' own relay classes, which expect the browser `WebSocket`.
+- **History from trusted contacts** (`docs/history.md`, step 2): one encrypted log per shared conversation, followed only if its key is already known, capped, shown as recorded by that contact.
 - Bitchat location channels over Nostr, after the Nostr carrier.
 - Measure BLE and sound throughput between two real phones; the caps are guesses until then.
 - Open question: allow sealed direct messages over sound?

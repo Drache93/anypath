@@ -174,9 +174,31 @@ Both stream carriers take `timeout` (30 s) and `modes`, which is `['text', 'repl
 
 A carrier implements `Carrier` from `lib/types.ts`: `name`, `state`, `caps`, `live()`, `reaches(peer)`, `send(peer, out)`, `peers()`, and the `update` and `sent` events. It takes the smallest slice of a client it needs (see `Radio`, `Irc` and `Heard`) rather than the client itself, so it works with anything of that shape and tests against a fake. Each one gets a subpath export, a section here and its own test file.
 
+## History from devices you trust
+
+Most paths keep nothing: a line said on IRC while your phone sleeps is gone. anypath keeps history peer to peer instead. A device you trust that stays on, a Raspberry Pi or an old phone, holds the client, and your other devices replay what it saw.
+
+```js
+import { Keeper, Kept, IRC } from 'anypath/keep'
+
+// On the always-on device: every event the IRC client emits becomes an entry.
+const keeper = new Keeper(IRC)
+keeper.attach(irc)
+keeper.on('entry', (entry) => log.append(entry)) // a Hypercore your devices replicate
+outbox.on('call', (call) => keeper.call(call)) // only methods in the spec run
+
+// On your phone: a stand-in for the client, fed the log from where it stopped.
+const kept = new Kept(IRC, (call) => outbox.append(call))
+for (let i = kept.applied; i < log.length; i++) kept.apply(await log.get(i))
+new IrcCarrier().attach(kept) // kept.at dates each event while it's applied
+```
+
+The keeper owns the login, so a network with one session per nick has one, on the always-on device. A device on a radio keeps its radio, so LoRa still works with no internet. History from trusted contacts, for conversations you shared, comes next; [docs/history.md](docs/history.md) sets out whose history is accepted, what it proves and its limits.
+
 ## Where it's going
 
 - **Nostr** is next: private messages as standard NIP-17 gift wraps over relays the user picks, readable by any Nostr client, with relays holding messages for people who are offline.
+- **History from trusted contacts**, for the conversations you shared, as [docs/history.md](docs/history.md) sets out.
 - **Bitchat** after that, through its Nostr location channels and its frames over Meshtastic.
 - **Proofs for strangers** (work, being nearby, an introduction) reported by each carrier, as above.
 - **Real numbers** for Bluetooth and sound, measured between two phones.

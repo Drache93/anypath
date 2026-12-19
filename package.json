@@ -12,7 +12,8 @@
     "./stream": "./lib/stream.ts",
     "./hyperswarm": "./lib/hyperswarm.ts",
     "./ble": "./lib/ble.ts",
-    "./wave": "./lib/wave.ts"
+    "./wave": "./lib/wave.ts",
+    "./keep": "./lib/keep.ts"
   },
   "imports": {
     "#nostr-globals": {
