@@ -1,0 +1,252 @@
+import test from 'brittle'
+import AnyPath from '../index.ts'
+import IrcCarrier from '../lib/irc.ts'
+import { Recorder, RemoteCarrier } from '../lib/history.ts'
+import type { Ask, Record } from '../lib/history.ts'
+import { FakeIrc, FakeLog, clock, peer, settle } from './fake.ts'
+
+// Two of someone's devices, each with its own IRC carrier, its own history
+// core and outbox, and the other's core as a remote carrier. Neither is
+// special: whichever holds the nick hears IRC, and the other reads it.
+function device(name: string, c: { now: () => number }) {
+  const irc = new FakeIrc('kai')
+  const carrier = new IrcCarrier({ now: c.now })
+  carrier.attach(irc)
+  const history = new FakeLog<Record>()
+  const outbox = new FakeLog<Ask>()
+  return { name, irc, carrier, history, outbox }
+}
+
+function pair() {
+  const c = clock()
+  const phone = device('phone', c)
+  const pi = device('pi', c)
+
+  const phoneRemote = new RemoteCarrier('irc via pi', 'irc', pi.history, phone.outbox, {
+    self: 'phone',
+    caps: phone.carrier.caps,
+    now: c.now
+  })
+  const piRemote = new RemoteCarrier('irc via phone', 'irc', phone.history, pi.outbox, {
+    self: 'pi',
+    caps: pi.carrier.caps,
+    now: c.now
+  })
+  const phonePaths = new AnyPath([phone.carrier, phoneRemote], { now: c.now })
+  const piPaths = new AnyPath([pi.carrier, piRemote], { now: c.now })
+  const phoneRecorder = new Recorder(phonePaths, phone.history, { now: c.now, every: 0 })
+  const piRecorder = new Recorder(piPaths, pi.history, { now: c.now, every: 0 })
+  piRecorder.follow(phone.outbox, 'phone')
+  phoneRecorder.follow(pi.outbox, 'pi')
+
+  return { c, phone, pi, phoneRemote, piRemote, phonePaths, piPaths, phoneRecorder, piRecorder }
+}
+
+async function records(log: FakeLog<Record>): Promise<Record[]> {
+  return Promise.all(log.values.map((_, i) => log.get(i)))
+}
+
+test('what a device’s carriers hear goes into its own core, dated', async (t) => {
+  const { c, pi, piRecorder } = pair()
+  pi.irc.welcome()
+  c.tick(60_000)
+  pi.irc.emit('message', { from: 'ana', to: '#mesh', text: 'anyone on the ridge?', direct: false })
+  await piRecorder.flushed()
+
+  const messages = (await records(pi.history)).filter((r) => r.type === 'message')
+  t.alike(messages, [
+    {
+      type: 'message',
+      at: 61_000,
+      message: { via: 'irc', from: 'ana', text: 'anyone on the ridge?', to: '#mesh', direct: false }
+    }
+  ])
+})
+
+test('a device that was away reads the other’s core from where it stopped', async (t) => {
+  const { c, pi, phonePaths, phoneRemote, piRecorder } = pair()
+  pi.irc.welcome()
+  c.tick(60_000)
+  pi.irc.emit('message', { from: 'ana', to: '#mesh', text: 'one', direct: false })
+  c.tick(60_000)
+  pi.irc.emit('message', { from: 'bo', to: 'kai', text: 'two', direct: true })
+  await piRecorder.flushed()
+  await settle()
+
+  const got: unknown[] = []
+  phonePaths.on('message', (m) => got.push(m))
+  const later = new RemoteCarrier('irc via pi', 'irc', pi.history, new FakeLog<Ask>(), {
+    self: 'phone',
+    caps: phoneRemote.caps,
+    start: phoneRemote.read - 1
+  })
+  const again: any[] = []
+  later.on('message', (m) => again.push(m))
+  await later.update()
+
+  t.is(again.length, 1, 'only what came after `start`')
+  t.is(again[0].text, 'two')
+  t.is(again[0].at, 121_000, 'dated when it was said')
+  t.is(again[0].via, 'irc', 'on the network it came over')
+  t.is(later.read, pi.history.length)
+})
+
+test('the remote carrier is the other device’s: state, caps and who it sees', async (t) => {
+  const { pi, phone, phoneRemote, phonePaths, piRecorder } = pair()
+  t.is(phoneRemote.state, 'off')
+
+  pi.irc.welcome()
+  pi.irc.emit('names', '#mesh', ['kai', 'ana'])
+  await piRecorder.flushed()
+  await phoneRemote.update()
+
+  t.is(phoneRemote.state, 'on')
+  t.is(phoneRemote.reaches(peer({ irc: ['ana'] })), 'now')
+  t.alike(
+    phoneRemote.peers().map((s) => [s.carrier, s.address]),
+    [['irc via pi', 'ana']]
+  )
+  t.is(phonePaths.route(), 'irc via pi', 'with its own IRC off, the phone goes through the other')
+
+  phone.irc.welcome()
+  t.is(phonePaths.route(), 'irc', 'and its own once that’s up')
+})
+
+test('a send through the other device goes out its carrier, and the result comes back', async (t) => {
+  const { pi, phoneRemote, phonePaths, piRecorder } = pair()
+  pi.irc.welcome()
+  await piRecorder.flushed()
+  await phoneRemote.update()
+
+  const changes: string[] = []
+  phonePaths.on('sent', (s: any) => changes.push(s.state))
+  const sent = phonePaths.send(peer({ irc: ['ana'] }), { text: 'on my way' })
+  t.is(sent.via, 'irc via pi')
+  t.is(sent.state, 'sending')
+
+  await phoneRemote.flushed()
+  await settle()
+  await piRecorder.flushed()
+  await phoneRemote.update()
+
+  t.alike(pi.irc.lines, ['PRIVMSG ana :on my way'])
+  t.is(sent.state, 'sent')
+  t.alike(changes, ['sent'])
+})
+
+test('a device can’t answer for another, and odd asks are skipped', async (t) => {
+  const { pi, phone, piRecorder } = pair()
+  pi.irc.welcome()
+
+  await phone.outbox.append({
+    from: 'mac',
+    id: 1,
+    via: 'irc',
+    address: 'ana',
+    channel: false,
+    text: 'hi'
+  })
+  await phone.outbox.append({
+    from: 'phone',
+    id: 2,
+    via: 'lora',
+    address: '!a',
+    channel: false,
+    text: 'hi'
+  })
+  await phone.outbox.append({
+    id: 'x',
+    via: 'irc',
+    address: 'ana',
+    channel: false,
+    text: 'hi'
+  } as any)
+  await phone.outbox.append({
+    from: 'phone',
+    id: 3,
+    via: 'irc',
+    address: 'ana',
+    channel: false,
+    text: 'x'.repeat(5000)
+  })
+  await settle()
+  await piRecorder.flushed()
+
+  const sents = (await records(pi.history)).filter((r) => r.type === 'sent') as any[]
+  t.alike(
+    sents.map((r) => [r.ask.from, r.ask.id, r.sent.state, r.sent.reason]),
+    [
+      ['phone', 1, 'sent', null],
+      ['phone', 2, 'failed', 'NO_CARRIER']
+    ],
+    'taken as from the outbox’s device; no carrier fails; the rest skipped'
+  )
+})
+
+test('a message heard here and found in the other’s core too is one', async (t) => {
+  const { c, phone, pi, phonePaths, piRecorder, phoneRemote } = pair()
+  const got: any[] = []
+  phonePaths.on('message', (m) => got.push(m))
+
+  phone.irc.welcome()
+  pi.irc.welcome()
+  const line = { from: 'ana', to: '#mesh', text: 'same line', direct: false }
+  phone.irc.emit('message', line)
+  pi.irc.emit('message', line)
+  await piRecorder.flushed()
+  await phoneRemote.update()
+  t.is(got.length, 1, 'once')
+
+  c.tick(5 * 60_000)
+  pi.irc.emit('message', line)
+  await piRecorder.flushed()
+  await phoneRemote.update()
+  t.is(got.length, 2, 'said again later, it’s a new message')
+
+  pi.irc.emit('message', { ...line, text: 'another line' })
+  await piRecorder.flushed()
+  await phoneRemote.update()
+  t.is(got.length, 3)
+})
+
+test('what came from the other device isn’t recorded again', async (t) => {
+  const { pi, phone, piRecorder, phoneRecorder, phoneRemote } = pair()
+  pi.irc.welcome()
+  pi.irc.emit('message', { from: 'ana', to: '#mesh', text: 'hi', direct: false })
+  await piRecorder.flushed()
+  await phoneRemote.update()
+  await phoneRecorder.flushed()
+
+  const mine = await records(phone.history)
+  t.is(mine.filter((r) => r.type === 'message').length, 0, 'no copy of its messages')
+  t.ok(
+    mine.every((r) => r.type !== 'carrier' || r.via === 'irc'),
+    'nor its carrier’s state'
+  )
+})
+
+test('carrier changes are written at most once per `every`', async (t) => {
+  const c = clock()
+  const irc = new FakeIrc('kai')
+  const carrier = new IrcCarrier({ now: c.now })
+  const paths = new AnyPath([carrier])
+  const history = new FakeLog<Record>()
+  const recorder = new Recorder(paths, history, { now: c.now, every: 50 })
+  t.teardown(() => recorder.close())
+
+  carrier.attach(irc)
+  irc.welcome()
+  irc.emit('names', '#mesh', ['kai', 'ana'])
+  await recorder.flushed()
+  const soon = (await records(history)).filter((r) => r.type === 'carrier').length
+
+  c.tick(100)
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  await recorder.flushed()
+  const all = (await records(history)).filter((r) => r.type === 'carrier') as any[]
+
+  t.is(soon, 1, 'the first right away, the burst after it held back')
+  t.is(all.length, 2)
+  t.is(all[1].state, 'on')
+  t.is(all[1].peers.length, 1)
+})

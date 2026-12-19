@@ -19,27 +19,27 @@ Don't relitigate these without the user.
 5. **Delivery states:** LoRa direct `sending -> delivered | failed`, LoRa channel `sending -> relayed | failed` (another radio repeated it), IRC `sent` (no receipts), stream carriers `delivered` once the peer answers, sound `sent` once played.
 6. **Checked before read.** Anything longer than a carrier carries fails at once with `TOO_LONG` going out and is refused unread coming in.
 7. **No build step.** Modules are TypeScript with erasable syntax only, imported as is; Bare strips the types.
-8. **History is peer to peer.** A client is kept on an always-on device you trust (`Keeper`) and every other device replays its log (`Kept`); history is accepted only from a log whose key your state already knows, as `docs/history.md` sets out. No bouncer or server history in anypath.
+8. **History is peer to peer: one core per device.** Each device's `Recorder` appends what its own carriers do to its own core; the others replicate it and read it from where they stopped (`RemoteCarrier`). No device has a special role, every carrier stays usable on every device, and `AnyPath` emits a message once even when it's both heard here and in another core. History is accepted only from a core whose key your state already knows, as `docs/history.md` sets out. No bouncer or server history, and no replaying a client's events.
 
 ## Layout
 
-| Path                | What it is                                                                        |
-| ------------------- | --------------------------------------------------------------------------------- |
-| `index.ts`          | `AnyPath`: carriers, options, route, send, peers                                  |
-| `lib/types.ts`      | `Carrier`, `Caps`, `Peer`, `Sent`, `Seen`, and the `Radio`, `Irc`, `Heard` slices |
-| `lib/lora.ts`       | Meshtastic, through a bare-meshtastic `Client`                                    |
-| `lib/irc.ts`        | IRC, through any client with the `Irc` shape                                      |
-| `lib/stream.ts`     | `StreamCarrier`: messages on a protomux channel, connections for replication      |
-| `lib/hyperswarm.ts` | `StreamCarrier` with Hyperswarm's caps                                            |
-| `lib/ble.ts`        | `StreamCarrier` with ble-swarm's caps                                             |
-| `lib/nostr.ts`      | Nostr direct messages (NIP-17) over relays, through a socket slice                |
-| `lib/nostr/`        | The web globals nostr-tools needs, loaded on Bare only (`#nostr-globals`)         |
-| `lib/wave.ts`       | Sound: broadcast, Morse and a small-core replicator                               |
-| `lib/keep.ts`       | `Keeper` and `Kept`: a client kept on an always-on device, its log the history    |
-| `docs/history.md`   | History from trusted devices, then trusted contacts: design and trust rules       |
-| `test/`             | brittle tests, one file per module; `test/fake.ts` holds the fakes                |
-| `modules.d.ts`      | Types for dependencies that have none                                             |
-| `assets/logo.svg`   | The logo, used by the README                                                      |
+| Path                | What it is                                                                                                            |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `index.ts`          | `AnyPath`: carriers, options, route, send, peers                                                                      |
+| `lib/types.ts`      | `Carrier`, `Caps`, `Peer`, `Sent`, `Seen`, and the `Radio`, `Irc`, `Heard` slices                                     |
+| `lib/lora.ts`       | Meshtastic, through a bare-meshtastic `Client`                                                                        |
+| `lib/irc.ts`        | IRC, through any client with the `Irc` shape                                                                          |
+| `lib/stream.ts`     | `StreamCarrier`: messages on a protomux channel, connections for replication                                          |
+| `lib/hyperswarm.ts` | `StreamCarrier` with Hyperswarm's caps                                                                                |
+| `lib/ble.ts`        | `StreamCarrier` with ble-swarm's caps                                                                                 |
+| `lib/nostr.ts`      | Nostr direct messages (NIP-17) over relays, through a socket slice                                                    |
+| `lib/nostr/`        | The web globals nostr-tools needs, loaded on Bare only (`#nostr-globals`)                                             |
+| `lib/wave.ts`       | Sound: broadcast, Morse and a small-core replicator                                                                   |
+| `lib/history.ts`    | `Recorder` (a device's carriers into its own core) and `RemoteCarrier` (another device's carrier, read from its core) |
+| `docs/history.md`   | History from trusted devices, then trusted contacts: design and trust rules                                           |
+| `test/`             | brittle tests, one file per module; `test/fake.ts` holds the fakes                                                    |
+| `modules.d.ts`      | Types for dependencies that have none                                                                                 |
+| `assets/logo.svg`   | The logo, used by the README                                                                                          |
 
 ## Conventions
 

@@ -161,3 +161,32 @@ export class FakeIrc extends EventEmitter {
     this.privmsg(target, '\x01ACTION ' + text + '\x01')
   }
 }
+
+// A Hypercore stand-in with JSON values, as history cores and outboxes use:
+// in memory, copied in and out as replication would.
+export class FakeLog<T> extends EventEmitter {
+  values: string[]
+
+  constructor() {
+    super()
+    this.values = []
+  }
+
+  get length(): number {
+    return this.values.length
+  }
+
+  async append(value: T): Promise<void> {
+    this.values.push(JSON.stringify(value))
+    this.emit('append')
+  }
+
+  async get(index: number): Promise<T> {
+    return JSON.parse(this.values[index])
+  }
+}
+
+// Let pending appends and the reads they lead to settle.
+export function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 10))
+}
