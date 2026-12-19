@@ -71,17 +71,14 @@ export default class AnyPath extends EventEmitter {
 
   _disabled: Set<string>
   _recent: { key: string; at: number }[]
+  _prefer: string[]
+  _listeners: Map<Carrier, [string, (...args: any[]) => void][]>
 
   constructor(carriers: Carrier[], opts: AnyPathOptions = {}) {
     super()
 
-    const prefer = opts.prefer ?? []
-    const rank = (c: Carrier) => {
-      const i = prefer.indexOf(c.name)
-      return i === -1 ? prefer.length : i
-    }
-
-    this.carriers = [...carriers].sort((a, b) => rank(a) - rank(b))
+    this._prefer = opts.prefer ?? []
+    this.carriers = [...carriers].sort((a, b) => this._rank(a) - this._rank(b))
     this.identify = opts.identify ?? (() => null)
     this.window = opts.window ?? 2 * 60 * 1000
     this.now = opts.now ?? Date.now
@@ -89,14 +86,48 @@ export default class AnyPath extends EventEmitter {
     this._disabled = new Set(opts.disabled)
     this._recent = []
 
-    for (const carrier of this.carriers) {
-      carrier.on('update', () => this.emit('update'))
-      carrier.on('sent', (sent) => this.emit('sent', sent))
-      carrier.on('message', (msg) => this._message(msg as Incoming))
-      carrier.on('connection', (conn, info) => {
-        if (this.enabled(carrier.name)) this.emit('connection', conn, info)
-      })
-    }
+    this._listeners = new Map()
+    for (const carrier of this.carriers) this._listen(carrier)
+  }
+
+  // A carrier that came later, such as another device's once it's linked
+  // (a RemoteCarrier). It goes last in preferred order unless `prefer`
+  // named it.
+  add(carrier: Carrier): void {
+    this.carriers.push(carrier)
+    this.carriers.sort((a, b) => this._rank(a) - this._rank(b))
+    this._listen(carrier)
+    this.emit('update')
+  }
+
+  remove(name: string): void {
+    const carrier = this.get(name)
+    if (carrier === null) return
+    this.carriers = this.carriers.filter((c) => c !== carrier)
+    for (const [event, fn] of this._listeners.get(carrier)!) carrier.off(event, fn)
+    this._listeners.delete(carrier)
+    this.emit('update')
+  }
+
+  _listen(carrier: Carrier): void {
+    const listeners: [string, (...args: any[]) => void][] = [
+      ['update', () => this.emit('update')],
+      ['sent', (sent) => this.emit('sent', sent)],
+      ['message', (msg) => this._message(msg as Incoming)],
+      [
+        'connection',
+        (conn, info) => {
+          if (this.enabled(carrier.name)) this.emit('connection', conn, info)
+        }
+      ]
+    ]
+    for (const [event, fn] of listeners) carrier.on(event, fn)
+    this._listeners.set(carrier, listeners)
+  }
+
+  _rank(carrier: Carrier): number {
+    const i = this._prefer.indexOf(carrier.name)
+    return i === -1 ? this._prefer.length : i
   }
 
   get(name: string): Carrier | null {

@@ -353,3 +353,26 @@ test('a disabled carrier’s connections are not handed out', (t) => {
   a.emit('connection', {}, { via: 'a', caps: a.caps })
   t.pass()
 })
+
+test('a carrier added later is offered and routed like the rest, and can be taken away', (t) => {
+  const lora = new FakeCarrier('lora', { live: false })
+  const paths = new AnyPath([lora], { prefer: ['irc', 'lora'] })
+  let updates = 0
+  paths.on('update', () => updates++)
+
+  const irc = new FakeCarrier('irc')
+  paths.add(irc)
+  t.alike(
+    paths.carriers.map((c) => c.name),
+    ['irc', 'lora'],
+    'in preferred order'
+  )
+  t.is(paths.route(), 'irc')
+  irc.emit('update')
+  t.is(updates, 2, 'its updates are ours')
+
+  paths.remove('irc')
+  t.is(paths.get('irc'), null)
+  irc.emit('update')
+  t.is(updates, 3, 'and no longer once it’s gone')
+})

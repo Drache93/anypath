@@ -250,3 +250,21 @@ test('carrier changes are written at most once per `every`', async (t) => {
   t.is(all[1].state, 'on')
   t.is(all[1].peers.length, 1)
 })
+
+test('another device that can’t be reached isn’t a way out, whatever it last said', async (t) => {
+  const { pi, piRecorder } = pair()
+  let reachable = true
+  const remote = new RemoteCarrier('irc via pi', 'irc', pi.history, new FakeLog<Ask>(), {
+    self: 'phone',
+    caps: pi.carrier.caps,
+    reachable: () => reachable
+  })
+  pi.irc.welcome()
+  await piRecorder.flushed()
+  await remote.update()
+  t.is(remote.live(), true)
+
+  reachable = false
+  t.is(remote.live(), false)
+  t.is(remote.reaches(peer({ irc: ['ana'] })), 'maybe')
+})

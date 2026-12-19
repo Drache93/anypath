@@ -200,6 +200,9 @@ export class RemoteCarrier extends EventEmitter {
   state: CarrierState
   caps: Caps
   read: number
+  // Whether the other device can be reached now (its core has peers, say).
+  // Its last record may say its carrier is on, long after it went away.
+  reachable: () => boolean
 
   _peers: { at: number; seen: Seen[] }
   _sent: Map<number, Sent>
@@ -213,7 +216,13 @@ export class RemoteCarrier extends EventEmitter {
     network: string,
     history: Log<Record>,
     outbox: Log<Ask>,
-    opts: { self: string; caps: Caps; start?: number; now?: () => number }
+    opts: {
+      self: string
+      caps: Caps
+      start?: number
+      now?: () => number
+      reachable?: () => boolean
+    }
   ) {
     super()
     this.name = name
@@ -225,6 +234,7 @@ export class RemoteCarrier extends EventEmitter {
     this.state = 'off'
     this.caps = opts.caps
     this.read = opts.start ?? 0
+    this.reachable = opts.reachable ?? (() => true)
 
     this._peers = { at: 0, seen: [] }
     this._sent = new Map()
@@ -237,7 +247,7 @@ export class RemoteCarrier extends EventEmitter {
   }
 
   live(): boolean {
-    return this.state === 'on'
+    return this.state === 'on' && this.reachable()
   }
 
   reaches(peer: Peer): 'now' | 'maybe' | 'no' {
