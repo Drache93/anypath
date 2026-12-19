@@ -34,6 +34,8 @@ Don't relitigate these without the user.
 | `lib/ble.ts`        | `StreamCarrier` with ble-swarm's caps                                                                                 |
 | `lib/nostr.ts`      | Nostr direct messages (NIP-17) over relays, through a socket slice                                                    |
 | `lib/nostr/`        | The web globals nostr-tools needs, loaded on Bare only (`#nostr-globals`)                                             |
+| `lib/geo.ts`        | Bitchat's location channels: public chat in a geohash cell over Nostr, a key per cell                                 |
+| `lib/geohash.ts`    | Geohash cells: valid, centre, level, and the relays Bitchat uses for a cell                                           |
 | `lib/ntfy.ts`       | ntfy topics as channels: one WebSocket per server, publishing over HTTPS, through the app's opener and publisher      |
 | `lib/wave.ts`       | Sound: broadcast, Morse and a small-core replicator                                                                   |
 | `lib/history.ts`    | `Recorder` (a device's carriers into its own core) and `RemoteCarrier` (another device's carrier, read from its core) |
@@ -70,6 +72,6 @@ npm run typecheck   # tsc --noEmit
   - It takes a socket slice, not `nostr-tools`' relay classes, which expect the browser `WebSocket`. Tests drive it against the in-memory relay in `test/nostr/fake-relay.ts`.
   - Next for it: NIP-17 file messages (kind 15) for files over P2P, reconnecting relays (the app's job today), and the stranger proofs (NIP-13 work).
 - **History from trusted contacts** (`docs/history.md`, step 2): one encrypted log per shared conversation, followed only if its key is already known, capped, shown as recorded by that contact.
-- Bitchat location channels over Nostr.
+- **Bitchat location channels: done** (`lib/geo.ts`). Kinds 20000 (message) and 20001 (presence) with the cell in a `g` tag and the nickname in `n`; a key per cell, HMAC-SHA256 of the cell under the seed, as Bitchat does; relays nearest the cell from Bitchat's `relays/online_relays_gps.csv`, ties by URL so everyone picks the same.
 - Measure BLE and sound throughput between two real phones; the caps are guesses until then.
 - Open question: allow sealed direct messages over sound?

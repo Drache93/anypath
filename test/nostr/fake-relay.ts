@@ -9,6 +9,8 @@ import type { Filter } from 'nostr-tools/filter'
 export default class FakeRelay {
   url: string
   events: Event[]
+  // Ephemeral events that passed through, for tests to look at.
+  ephemeral: Event[]
   sockets: FakeSocket[]
   // Refuse every EVENT with this reason, as a full or hostile relay would.
   refuse: string | null
@@ -16,6 +18,7 @@ export default class FakeRelay {
   constructor(url = 'wss://relay.test') {
     this.url = url
     this.events = []
+    this.ephemeral = []
     this.sockets = []
     this.refuse = null
   }
@@ -28,9 +31,11 @@ export default class FakeRelay {
     return socket
   }
 
-  // Store and fan out an event as if a client had published it.
+  // Store and fan out an event as if a client had published it. Ephemeral
+  // kinds (20000 to 29999) are fanned out only, never stored.
   inject(event: Event): void {
-    this.events.push(event)
+    if (event.kind < 20000 || event.kind >= 30000) this.events.push(event)
+    else this.ephemeral.push(event)
     for (const socket of this.sockets) socket._fanout(event)
   }
 
@@ -144,5 +149,7 @@ function matches(event: Event, filter: Filter): boolean {
   if (filter.since !== undefined && event.created_at < filter.since) return false
   const p = filter['#p']
   if (p && !event.tags.some((t) => t[0] === 'p' && p.includes(t[1]))) return false
+  const g = filter['#g']
+  if (g && !event.tags.some((t) => t[0] === 'g' && g.includes(t[1]))) return false
   return true
 }

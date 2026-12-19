@@ -61,6 +61,7 @@ It doesn't touch hardware or sockets itself. The app connects the radio, the IRC
 | **Sound**             | Whoever is listening in the room           | 1 KB, or 64 B Morse | none, ends `sent`                        | no                                              |
 | **Nostr**             | Anyone with a Nostr key, via relays        | 16 KB               | none, ends `sent` once a relay has it    | yes, NIP-17 gift wraps                          |
 | **ntfy**              | Topics you follow, on any ntfy server      | 4 KB                | none, ends `sent` once the server has it | no, the server reads it                         |
+| **Geo** (Bitchat)     | Everyone in a geohash cell, via relays     | 2 KB                | none, ends `sent` once a relay has it    | no, public to the cell                          |
 
 The numbers come from each carrier's `caps`, and the Bluetooth and sound ones are guesses until they're measured between two real phones.
 
@@ -69,6 +70,7 @@ The numbers come from each carrier's `caps`, and the Bluetooth and sound ones ar
 - **Hyperswarm** and **Bluetooth** are both `StreamCarrier`s: messages on their own protomux channel, each answered when it arrives, and every connection also handed to the app for replication (a Corestore, a drive, an Autobase).
 - **Nostr** sends standard NIP-17 direct messages, so any Nostr client can read them, and relays hold them for people who are offline. The app opens each relay's WebSocket ([bare-ws](https://github.com/holepunchto/bare-ws) on Bare) and hands it over; the carrier answers the relay's auth challenge, subscribes to messages for us and publishes to every relay that's on. Incoming wraps are checked before they're read: size, the wrap's own signature, and that the seal and the message name the same author. Strangers get a few messages a minute; contacts aren't limited.
 - **ntfy** follows topics on any [ntfy](https://ntfy.sh) server, yours or ntfy.sh, so one app catches them instead of a separate ntfy app. A topic is a channel, addressed by its URL. The app gives the carrier two functions: open a WebSocket to a URL, and publish text to a topic over HTTPS (adding auth if the server wants it). The carrier keeps one subscription per server for all its topics, asks for what it missed when the app reconnects it, and doesn't hear its own messages back.
+- **Geo** is Bitchat's location channels: public chat in a geohash cell (`sx8dc`, about a town) over Nostr, so ekho users and Bitchat users in the same place talk in one channel. A cell is a channel, addressed by its geohash. Messages and presence are ephemeral events, passed on by relays and not kept, so there's no history. Each cell has its own key, derived from one seed, so what you say in one cell can't be tied to another cell or to your Nostr key. Bitchat listens on the five relays nearest a cell from its published list; `anypath/geohash` reads that list and picks the same five, so the app can attach them. Presence goes only to region, province and city cells, never smaller ones, which would say where you are. Each cell takes a few dozen messages a minute; the rest are dropped.
 - **Sound** goes through [wave-replicator](https://github.com/holepunchto/wave-replicator): an inaudible broadcast, Morse that people can hear, or small cores replicated over the air. Nobody knows who's listening, so it only ever reaches a room, and only `maybe`.
 
 ## Usage
@@ -163,6 +165,7 @@ Everyone any carrier sees: `{ id, name, best, reach, since, via }`, most recentl
 | Hyperswarm, Bluetooth | `sending` → `delivered` once the peer answers, or `failed` with `TIMEOUT`    |
 | Sound                 | `sent` once it's played                                                      |
 | Nostr                 | `sending` → `sent` once any relay takes it, or `failed` if every one refuses |
+| Geo                   | the same as Nostr                                                            |
 
 ### Carrier constructors
 
@@ -173,6 +176,8 @@ Everyone any carrier sees: `{ id, name, best, reach, since, via }`, most recentl
 - `WaveCarrier({ broadcast, morse, replicator }, { prefer })`: wave-replicator's `Broadcast`, `MorseBroadcast` and `WaveReplicator` on one `Air`, each optional. Text goes as a broadcast, or as Morse with `prefer: 'morse'` or no broadcast. The replicator's connections take small cores, 4 KB at most.
 
 - `NostrCarrier(secret, { known, strangerLimit, since })`: `secret` is the 32-byte Nostr key. `attach(url, socket)` and `detach(url)` add and drop relays; a socket is anything that writes text frames and emits `data` and `close`. `known(pub)` says who's a contact; anyone else gets `strangerLimit` (10) messages a minute. `since` (seconds) asks relays only for newer messages; the carrier moves it on as messages come in.
+
+- `GeoCarrier(seed, { nick, limit })`: `seed` is 32 secret bytes, kept by the app, that each cell's key comes from. `follow(cell)` and `unfollow(cell)`; `attach(url, socket)` and `detach(url)` as for Nostr. `nick` goes on each message as Bitchat's `n` tag. `limit` (30) is messages a minute per cell. `announce()` sends presence, for the app to call every minute or so; `here(cell)` counts the others seen there in the last five minutes. `closest(georelays(csv), cell)` from `anypath/geohash` gives the relays Bitchat uses for a cell.
 
 - `NtfyCarrier({ open, publish })`: `follow(url)` and `unfollow(url)` a topic; `reconnect(server)` after a subscription drops, asking for what came since. `open(url)` returns a socket that emits `data` and `close`; `publish(url, text)` resolves to `{ status, id }`.
 
@@ -204,7 +209,7 @@ The cores are Hypercores the app opens from its own Corestore and replicates ove
 
 - **Nostr files**: NIP-17 file messages carrying the keys to a file kept on the sender's device and pulled over Hyperswarm or Bluetooth.
 - **History from trusted contacts**, for the conversations you shared, as [docs/history.md](docs/history.md) sets out.
-- **Bitchat** after that, through its Nostr location channels and its frames over Meshtastic.
+- **Bitchat** over Meshtastic, its frames on the radio's private port.
 - **Proofs for strangers** (work, being nearby, an introduction) reported by each carrier, as above.
 - **Real numbers** for Bluetooth and sound, measured between two phones.
 
