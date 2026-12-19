@@ -10,5 +10,10 @@ declare module '@hyperswarm/secret-stream' {
 
 declare module 'brittle' {
   // The assertions are many and loosely typed; tests read them as any.
-  export default function test(name: string, fn: (t: any) => unknown): void
+  interface Test {
+    (name: string, fn: (t: any) => unknown): void
+    skip(name: string, fn: (t: any) => unknown): void
+  }
+  const test: Test
+  export default test
 }

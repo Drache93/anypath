@@ -57,6 +57,10 @@ npm run typecheck   # tsc --noEmit
 
 ## Next steps
 
-- More carriers: Nostr (NIP-17 direct messages over relays), Bitchat.
+- **Nostr carrier** (NIP-17 direct messages over relays), next. The spike in `test/nostr.ts` settled what it rests on:
+  - `nostr-tools` runs on Bare once `bare-encoding/global` and `bare-crypto/global` are loaded (it needs `TextEncoder`, `TextDecoder` and `crypto.getRandomValues`). `#nostr-globals` in `package.json` loads them on Bare only.
+  - `nip17.unwrapEvent` already refuses a seal with a bad signature or a rumor whose `pubkey` isn't the seal's. It does not check the outer wrap's signature: the carrier must call `verifyEvent` on every wrap first.
+  - The relay conversation (NIP-01 with NIP-42 auth) is a few JSON frames over `bare-ws`, so the carrier takes a socket slice like `Irc`, not `nostr-tools`' own relay classes, which expect the browser `WebSocket`.
+- Bitchat location channels over Nostr, after the Nostr carrier.
 - Measure BLE and sound throughput between two real phones; the caps are guesses until then.
 - Open question: allow sealed direct messages over sound?
