@@ -14,7 +14,8 @@
     "./ble": "./lib/ble.ts",
     "./wave": "./lib/wave.ts",
     "./history": "./lib/history.ts",
-    "./nostr": "./lib/nostr.ts"
+    "./nostr": "./lib/nostr.ts",
+    "./ntfy": "./lib/ntfy.ts"
   },
   "imports": {
     "#nostr-globals": {
