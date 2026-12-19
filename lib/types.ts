@@ -76,6 +76,8 @@ export interface Incoming {
   // Carriers that can tell say so.
   to?: string
   direct?: boolean
+  // The name they gave, where the carrier carries one.
+  name?: string
   // When it was said, if not just now: set when it comes from another
   // device's history (lib/history.ts).
   at?: number

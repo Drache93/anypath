@@ -1,0 +1,432 @@
+import '#nostr-globals'
+import EventEmitter from 'bare-events'
+import b4a from 'b4a'
+import { hmac } from '@noble/hashes/hmac.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import * as pure from 'nostr-tools/pure'
+import * as nip42 from 'nostr-tools/nip42'
+import type { Event } from 'nostr-tools/pure'
+import { valid, level } from './geohash.ts'
+import type { Socket } from './nostr.ts'
+import type { Caps, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
+
+export type { Socket }
+
+const CAPS: Caps = {
+  text: 2000,
+  direct: false,
+  broadcast: true,
+  replicate: false,
+  files: 2000,
+  reactions: 'text',
+  replies: 'text',
+  receipts: null,
+  throughput: 10000,
+  range: 'internet',
+  // Anyone following the cell reads it.
+  private: false
+}
+
+// Bitchat's kinds: a message in a cell, and a heartbeat saying you're there.
+const MESSAGE = 20000
+const PRESENCE = 20001
+// Presence goes only to cells this big or bigger: a smaller one says where
+// you are.
+const ANNOUNCED = new Set(['region', 'province', 'city'])
+const MAX_FRAME = 65536
+const MINUTE = 60_000
+// Someone counts as here this long after they were last seen.
+const HERE = 5 * MINUTE
+// Ask relays that keep these anyway for the last hour.
+const LOOKBACK = 60 * 60
+const REMEMBER = 10_000
+
+interface Relay {
+  url: string
+  socket: Socket
+  on: boolean
+  authId: string | null
+  waiting: Set<string>
+  off: () => void
+}
+
+interface Pending {
+  sent: Sent
+  left: number
+}
+
+interface Someone {
+  cell: string
+  name: string | null
+  at: number
+}
+
+// Bitchat's location channels: public chat in a geohash cell over Nostr. A
+// peer's addresses are cells (`sx8dc`). Messages and presence are ephemeral
+// events relays pass on without keeping, so there's no history. Each cell
+// gets its own key, derived from `seed`, so what you say in one cell isn't
+// tied to another or to your Nostr key.
+//
+// The app opens relays and attaches them, as with `NostrCarrier`. Bitchat
+// listens on the relays nearest a cell (`closest` in `./geohash.ts`); attach
+// those to meet its users.
+//
+// Coming in, each cell takes `limit` messages a minute; the rest are
+// dropped. `announce` sends presence to the region, province and city cells
+// followed; the app calls it now and then (Bitchat does every minute or so).
+//
+// Events: update, sent (Sent), message (Incoming with `to`, the cell, and
+// `name`, their nickname).
+export default class GeoCarrier extends EventEmitter {
+  name: string
+  caps: Caps
+  now: () => number
+  nick: string | null
+  limit: number
+
+  _seed: Uint8Array
+  // A one-off key for relay auth, tied to nothing else.
+  _auth: Uint8Array
+  _cells: Set<string>
+  _keys: Map<string, { secret: Uint8Array; publicKey: string }>
+  _mine: Set<string>
+  _relays: Map<string, Relay>
+  _pending: Map<string, Pending>
+  _ids: Set<string>
+  _seen: Map<string, Someone>
+  _counts: Map<string, number[]>
+  _subId: string
+  _nextId: number
+
+  constructor(
+    seed: Uint8Array,
+    opts: { name?: string; now?: () => number; nick?: string | null; limit?: number } = {}
+  ) {
+    super()
+
+    this.name = opts.name ?? 'geo'
+    this.caps = CAPS
+    this.now = opts.now ?? Date.now
+    this.nick = opts.nick ?? null
+    this.limit = opts.limit ?? 30
+
+    this._seed = seed
+    this._auth = pure.generateSecretKey()
+    this._cells = new Set()
+    this._keys = new Map()
+    this._mine = new Set()
+    this._relays = new Map()
+    this._pending = new Map()
+    this._ids = new Set()
+    this._seen = new Map()
+    this._counts = new Map()
+    this._subId = 'geo'
+    this._nextId = 1
+  }
+
+  get state(): CarrierState {
+    if (this._relays.size === 0) return 'off'
+    return this.live() ? 'on' : 'connecting'
+  }
+
+  followed(): string[] {
+    return [...this._cells]
+  }
+
+  follow(cell: string): void {
+    if (!valid(cell)) throw new Error('Not a geohash: ' + cell)
+    cell = cell.toLowerCase()
+    if (this._cells.has(cell)) return
+    this._cells.add(cell)
+    this._key(cell)
+    for (const relay of this._relays.values()) this._subscribe(relay)
+  }
+
+  unfollow(cell: string): void {
+    if (!this._cells.delete(cell.toLowerCase())) return
+    for (const relay of this._relays.values()) this._subscribe(relay)
+  }
+
+  attach(url: string, socket: Socket): void {
+    this.detach(url)
+
+    const relay: Relay = { url, socket, on: false, authId: null, waiting: new Set(), off: () => {} }
+    const ondata = (data: any) => this._ondata(relay, data)
+    const onclose = () => this._onclose(relay)
+    socket.on('data', ondata)
+    socket.on('close', onclose)
+    relay.off = () => {
+      socket.off('data', ondata)
+      socket.off('close', onclose)
+    }
+
+    this._relays.set(url, relay)
+    this._subscribe(relay)
+    this.emit('update')
+  }
+
+  detach(url: string): void {
+    const relay = this._relays.get(url)
+    if (relay === undefined) return
+    this._onclose(relay)
+    relay.socket.end()
+  }
+
+  live(): boolean {
+    for (const relay of this._relays.values()) if (relay.on) return true
+    return false
+  }
+
+  reaches(peer: Peer): Reach {
+    if ((peer.addresses[this.name] ?? []).length === 0) return 'no'
+    return this.live() ? 'now' : 'maybe'
+  }
+
+  send(peer: Peer, out: Outgoing): Sent {
+    const sent: Sent = {
+      id: this._nextId++,
+      via: this.name,
+      state: 'sending',
+      reason: null,
+      address: null,
+      as: 'native',
+      next: []
+    }
+    const cells = peer.addresses[this.name] ?? []
+    const text = out.action === undefined ? out.text : '/me ' + out.action
+
+    if (!this.live()) return fail(sent, 'GEO_OFFLINE')
+    if (cells.length === 0) return fail(sent, 'NO_CELL')
+    if (b4a.byteLength(text) > this.caps.text) return fail(sent, 'TOO_LONG')
+
+    const cell = cells[0].toLowerCase()
+    sent.address = cell
+    const tags = [['g', cell]]
+    if (this.nick !== null && this.nick !== '') tags.push(['n', this.nick])
+    const event = this._sign(cell, MESSAGE, tags, text)
+    const relays = this._publish(event)
+    this._pending.set(event.id, { sent, left: relays })
+    return sent
+  }
+
+  // Say we're here, in each region, province and city cell followed.
+  announce(): void {
+    for (const cell of this._cells) {
+      if (!ANNOUNCED.has(level(cell) ?? '')) continue
+      this._publish(this._sign(cell, PRESENCE, [['g', cell]], ''))
+    }
+  }
+
+  // How many others were seen in a cell in the last few minutes.
+  here(cell: string): number {
+    const now = this.now()
+    let count = 0
+    for (const someone of this._seen.values()) {
+      if (someone.cell === cell && now - someone.at < HERE) count++
+    }
+    return count
+  }
+
+  peers(): Seen[] {
+    const reach: Reach = this.live() ? 'now' : 'no'
+    const now = this.now()
+    return [...this._seen].map(([address, someone]) => ({
+      carrier: this.name,
+      address,
+      name: someone.name,
+      since: now - someone.at,
+      reach,
+      detail: { cell: someone.cell }
+    }))
+  }
+
+  _key(cell: string): { secret: Uint8Array; publicKey: string } {
+    let key = this._keys.get(cell)
+    if (key === undefined) {
+      key = derive(this._seed, cell)
+      this._keys.set(cell, key)
+      this._mine.add(key.publicKey)
+    }
+    return key
+  }
+
+  _sign(cell: string, kind: number, tags: string[][], content: string): Event {
+    const created = Math.floor(this.now() / 1000)
+    return pure.finalizeEvent({ kind, created_at: created, tags, content }, this._key(cell).secret)
+  }
+
+  // To every relay that's on; how many that was.
+  _publish(event: Event): number {
+    const relays = [...this._relays.values()].filter((r) => r.on)
+    for (const relay of relays) {
+      relay.waiting.add(event.id)
+      relay.socket.write(JSON.stringify(['EVENT', event]))
+    }
+    return relays.length
+  }
+
+  _subscribe(relay: Relay): void {
+    if (this._cells.size === 0) {
+      relay.socket.write(JSON.stringify(['CLOSE', this._subId]))
+      return
+    }
+    const filter = {
+      kinds: [MESSAGE, PRESENCE],
+      '#g': [...this._cells],
+      since: Math.floor(this.now() / 1000) - LOOKBACK
+    }
+    relay.socket.write(JSON.stringify(['REQ', this._subId, filter]))
+  }
+
+  _ondata(relay: Relay, data: string | Uint8Array): void {
+    const size = typeof data === 'string' ? b4a.byteLength(data) : data.byteLength
+    if (size > MAX_FRAME) return
+
+    let frame: unknown
+    try {
+      frame = JSON.parse(typeof data === 'string' ? data : b4a.toString(data))
+    } catch {
+      return
+    }
+    if (!Array.isArray(frame)) return
+
+    const [type, a, b, c] = frame
+    if (type === 'AUTH' && typeof a === 'string') this._answerAuth(relay, a)
+    else if (type === 'OK' && typeof a === 'string') this._ok(relay, a, b === true, String(c ?? ''))
+    else if (type === 'EOSE' && a === this._subId) this._served(relay)
+    else if (type === 'EVENT' && a === this._subId) this._event(b)
+  }
+
+  _answerAuth(relay: Relay, challenge: string): void {
+    const event = pure.finalizeEvent(nip42.makeAuthEvent(relay.url, challenge), this._auth)
+    relay.authId = event.id
+    relay.socket.write(JSON.stringify(['AUTH', event]))
+  }
+
+  _ok(relay: Relay, id: string, ok: boolean, reason: string): void {
+    if (id === relay.authId) {
+      relay.authId = null
+      return
+    }
+    if (relay.waiting.delete(id)) this._answer(id, ok, reason)
+  }
+
+  _answer(id: string, ok: boolean, reason: string): void {
+    const pending = this._pending.get(id)
+    if (pending === undefined) return
+    const { sent } = pending
+    pending.left--
+
+    if (ok && sent.state === 'sending') {
+      sent.state = 'sent'
+      this.emit('sent', sent)
+    } else if (!ok) {
+      sent.reason = reason
+    }
+    if (pending.left > 0) return
+
+    this._pending.delete(id)
+    if (sent.state !== 'sending') return
+    sent.state = 'failed'
+    this.emit('sent', sent)
+  }
+
+  _served(relay: Relay): void {
+    if (relay.on) return
+    relay.on = true
+    this.emit('update')
+  }
+
+  _event(event: unknown): void {
+    if (!isEvent(event)) return
+    if (event.kind !== MESSAGE && event.kind !== PRESENCE) return
+    if (this._ids.has(event.id) || this._mine.has(event.pubkey)) return
+    const cell = tag(event, 'g')
+    if (cell === null || !this._cells.has(cell)) return
+    if (!pure.verifyEvent(event)) return
+    this._remember(event.id)
+
+    const nick = tag(event, 'n')
+    const known = this._seen.get(event.pubkey)
+    this._seen.set(event.pubkey, {
+      cell,
+      name: nick ?? known?.name ?? null,
+      at: this.now()
+    })
+
+    if (event.kind === MESSAGE && this._allowed(cell)) {
+      const incoming: Record<string, unknown> = {
+        via: this.name,
+        from: event.pubkey,
+        text: event.content,
+        to: cell
+      }
+      if (nick !== null) incoming.name = nick
+      this.emit('message', incoming)
+    }
+    this.emit('update')
+  }
+
+  // Whether a message fits this minute's allowance for its cell.
+  _allowed(cell: string): boolean {
+    const now = this.now()
+    const recent = (this._counts.get(cell) ?? []).filter((at) => now - at < MINUTE)
+    this._counts.set(cell, recent)
+    if (recent.length >= this.limit) return false
+    recent.push(now)
+    return true
+  }
+
+  _remember(id: string): void {
+    this._ids.add(id)
+    if (this._ids.size > REMEMBER) this._ids.delete(this._ids.values().next().value!)
+  }
+
+  _onclose(relay: Relay): void {
+    if (this._relays.get(relay.url) !== relay) return
+    relay.off()
+    this._relays.delete(relay.url)
+    for (const id of relay.waiting) this._answer(id, false, 'RELAY_CLOSED')
+    relay.waiting.clear()
+    this.emit('update')
+  }
+}
+
+// A cell's own key: HMAC-SHA256 of the cell under the seed, as Bitchat
+// derives its per-cell identities, counting up in the rare case the result
+// isn't a valid key.
+export function derive(seed: Uint8Array, cell: string): { secret: Uint8Array; publicKey: string } {
+  const name = b4a.from(cell.toLowerCase())
+  for (let i = 0; ; i++) {
+    const input = b4a.alloc(name.byteLength + 4)
+    input.set(name)
+    new DataView(input.buffer, input.byteOffset).setUint32(name.byteLength, i)
+    const secret = hmac(sha256, seed, input)
+    try {
+      return { secret, publicKey: pure.getPublicKey(secret) }
+    } catch {}
+  }
+}
+
+function tag(event: Event, name: string): string | null {
+  const found = event.tags.find((t) => Array.isArray(t) && t[0] === name)
+  return typeof found?.[1] === 'string' ? found[1] : null
+}
+
+function isEvent(event: any): event is Event {
+  return (
+    typeof event === 'object' &&
+    event !== null &&
+    typeof event.id === 'string' &&
+    typeof event.pubkey === 'string' &&
+    typeof event.kind === 'number' &&
+    typeof event.content === 'string' &&
+    Array.isArray(event.tags)
+  )
+}
+
+function fail(sent: Sent, reason: string): Sent {
+  sent.state = 'failed'
+  sent.reason = reason
+  return sent
+}

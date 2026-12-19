@@ -15,7 +15,9 @@
     "./wave": "./lib/wave.ts",
     "./history": "./lib/history.ts",
     "./nostr": "./lib/nostr.ts",
-    "./ntfy": "./lib/ntfy.ts"
+    "./ntfy": "./lib/ntfy.ts",
+    "./geo": "./lib/geo.ts",
+    "./geohash": "./lib/geohash.ts"
   },
   "imports": {
     "#nostr-globals": {
@@ -54,6 +56,7 @@
     "p2p"
   ],
   "dependencies": {
+    "@noble/hashes": "^2.0.1",
     "b4a": "^1.9.1",
     "bare-crypto": "^1.18.0",
     "bare-encoding": "^1.1.0",
