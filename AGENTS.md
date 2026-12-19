@@ -32,6 +32,8 @@ Don't relitigate these without the user.
 | `lib/stream.ts`     | `StreamCarrier`: messages on a protomux channel, connections for replication      |
 | `lib/hyperswarm.ts` | `StreamCarrier` with Hyperswarm's caps                                            |
 | `lib/ble.ts`        | `StreamCarrier` with ble-swarm's caps                                             |
+| `lib/nostr.ts`      | Nostr direct messages (NIP-17) over relays, through a socket slice                |
+| `lib/nostr/`        | The web globals nostr-tools needs, loaded on Bare only (`#nostr-globals`)         |
 | `lib/wave.ts`       | Sound: broadcast, Morse and a small-core replicator                               |
 | `lib/keep.ts`       | `Keeper` and `Kept`: a client kept on an always-on device, its log the history    |
 | `docs/history.md`   | History from trusted devices, then trusted contacts: design and trust rules       |
@@ -61,11 +63,12 @@ npm run typecheck   # tsc --noEmit
 
 ## Next steps
 
-- **Nostr carrier** (NIP-17 direct messages over relays), next. The spike in `test/nostr.ts` settled what it rests on:
-  - `nostr-tools` runs on Bare once `bare-encoding/global` and `bare-crypto/global` are loaded (it needs `TextEncoder`, `TextDecoder` and `crypto.getRandomValues`). `#nostr-globals` in `package.json` loads them on Bare only.
-  - `nip17.unwrapEvent` already refuses a seal with a bad signature or a rumor whose `pubkey` isn't the seal's. It does not check the outer wrap's signature: the carrier must call `verifyEvent` on every wrap first.
-  - The relay conversation (NIP-01 with NIP-42 auth) is a few JSON frames over `bare-ws`, so the carrier takes a socket slice like `Irc`, not `nostr-tools`' own relay classes, which expect the browser `WebSocket`.
+- **Nostr carrier: done** (`lib/nostr.ts`). What it rests on, kept so nobody undoes it:
+  - `nostr-tools` runs on Bare once `bare-encoding/global` and `bare-crypto/global` are loaded (`TextEncoder`, `TextDecoder`, `crypto.getRandomValues`). `#nostr-globals` loads them on Bare only, and must be imported before `nostr-tools` anywhere, tests included.
+  - `nip17.unwrapEvent` refuses a bad seal signature and a rumor whose `pubkey` isn't the seal's, but not a bad wrap signature: the carrier calls `verifyEvent` on every wrap first.
+  - It takes a socket slice, not `nostr-tools`' relay classes, which expect the browser `WebSocket`. Tests drive it against the in-memory relay in `test/nostr/fake-relay.ts`.
+  - Next for it: NIP-17 file messages (kind 15) for files over P2P, reconnecting relays (the app's job today), and the stranger proofs (NIP-13 work).
 - **History from trusted contacts** (`docs/history.md`, step 2): one encrypted log per shared conversation, followed only if its key is already known, capped, shown as recorded by that contact.
-- Bitchat location channels over Nostr, after the Nostr carrier.
+- Bitchat location channels over Nostr.
 - Measure BLE and sound throughput between two real phones; the caps are guesses until then.
 - Open question: allow sealed direct messages over sound?

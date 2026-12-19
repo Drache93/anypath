@@ -13,12 +13,13 @@
     "./hyperswarm": "./lib/hyperswarm.ts",
     "./ble": "./lib/ble.ts",
     "./wave": "./lib/wave.ts",
-    "./keep": "./lib/keep.ts"
+    "./keep": "./lib/keep.ts",
+    "./nostr": "./lib/nostr.ts"
   },
   "imports": {
     "#nostr-globals": {
-      "bare": "./test/nostr/globals.bare.ts",
-      "default": "./test/nostr/globals.ts"
+      "bare": "./lib/nostr/globals.bare.ts",
+      "default": "./lib/nostr/globals.ts"
     }
   },
   "files": [
@@ -53,6 +54,8 @@
   ],
   "dependencies": {
     "b4a": "^1.9.1",
+    "bare-crypto": "^1.18.0",
+    "bare-encoding": "^1.1.0",
     "bare-events": "^2.10.3",
     "compact-encoding": "^3.7.1",
     "nostr-tools": "^2.26.1",
@@ -60,8 +63,6 @@
   },
   "devDependencies": {
     "@hyperswarm/secret-stream": "^6.9.2",
-    "bare-crypto": "^1.18.0",
-    "bare-encoding": "^1.1.0",
     "bare-ws": "^3.3.0",
     "brittle": "^4.6.1",
     "lunte": "^1.8.7",
