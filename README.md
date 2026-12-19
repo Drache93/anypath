@@ -52,14 +52,15 @@ It doesn't touch hardware or sockets itself. The app connects the radio, the IRC
 
 ## Carriers
 
-| Carrier               | Reaches                                    | Text in one message | Receipts                              | Encrypted end to end                            |
-| --------------------- | ------------------------------------------ | ------------------- | ------------------------------------- | ----------------------------------------------- |
-| **LoRa** (Meshtastic) | Nodes the radio has heard in the window    | 200 B               | `delivered` (DM), `relayed` (channel) | DMs on firmware 2.5+; channels use a shared key |
-| **IRC**               | Anyone with a nick, mesh users via bridges | 400 B               | none, ends `sent`                     | no                                              |
-| **Hyperswarm**        | Peers online, by public key                | 64 KB, files too    | `delivered`                           | yes                                             |
-| **Bluetooth**         | Peers in the room, over ble-swarm          | 4 KB, files to 1 MB | `delivered`                           | yes                                             |
-| **Sound**             | Whoever is listening in the room           | 1 KB, or 64 B Morse | none, ends `sent`                     | no                                              |
-| **Nostr**             | Anyone with a Nostr key, via relays        | 16 KB               | none, ends `sent` once a relay has it | yes, NIP-17 gift wraps                          |
+| Carrier               | Reaches                                    | Text in one message | Receipts                                 | Encrypted end to end                            |
+| --------------------- | ------------------------------------------ | ------------------- | ---------------------------------------- | ----------------------------------------------- |
+| **LoRa** (Meshtastic) | Nodes the radio has heard in the window    | 200 B               | `delivered` (DM), `relayed` (channel)    | DMs on firmware 2.5+; channels use a shared key |
+| **IRC**               | Anyone with a nick, mesh users via bridges | 400 B               | none, ends `sent`                        | no                                              |
+| **Hyperswarm**        | Peers online, by public key                | 64 KB, files too    | `delivered`                              | yes                                             |
+| **Bluetooth**         | Peers in the room, over ble-swarm          | 4 KB, files to 1 MB | `delivered`                              | yes                                             |
+| **Sound**             | Whoever is listening in the room           | 1 KB, or 64 B Morse | none, ends `sent`                        | no                                              |
+| **Nostr**             | Anyone with a Nostr key, via relays        | 16 KB               | none, ends `sent` once a relay has it    | yes, NIP-17 gift wraps                          |
+| **ntfy**              | Topics you follow, on any ntfy server      | 4 KB                | none, ends `sent` once the server has it | no, the server reads it                         |
 
 The numbers come from each carrier's `caps`, and the Bluetooth and sound ones are guesses until they're measured between two real phones.
 
@@ -67,6 +68,7 @@ The numbers come from each carrier's `caps`, and the Bluetooth and sound ones ar
 - **IRC** works through any client with the small `Irc` shape in `lib/types.ts`. Bridges that put mesh users on IRC as `name|mt` (Meshtastic), `name|mc` (MeshCore) or `name|bc` (Bitchat) are recognised, and the network shows in each peer's `detail`, so a DM to a node over IRC is just a message to that nick.
 - **Hyperswarm** and **Bluetooth** are both `StreamCarrier`s: messages on their own protomux channel, each answered when it arrives, and every connection also handed to the app for replication (a Corestore, a drive, an Autobase).
 - **Nostr** sends standard NIP-17 direct messages, so any Nostr client can read them, and relays hold them for people who are offline. The app opens each relay's WebSocket ([bare-ws](https://github.com/holepunchto/bare-ws) on Bare) and hands it over; the carrier answers the relay's auth challenge, subscribes to messages for us and publishes to every relay that's on. Incoming wraps are checked before they're read: size, the wrap's own signature, and that the seal and the message name the same author. Strangers get a few messages a minute; contacts aren't limited.
+- **ntfy** follows topics on any [ntfy](https://ntfy.sh) server, yours or ntfy.sh, so one app catches them instead of a separate ntfy app. A topic is a channel, addressed by its URL. The app gives the carrier two functions: open a WebSocket to a URL, and publish text to a topic over HTTPS (adding auth if the server wants it). The carrier keeps one subscription per server for all its topics, asks for what it missed when the app reconnects it, and doesn't hear its own messages back.
 - **Sound** goes through [wave-replicator](https://github.com/holepunchto/wave-replicator): an inaudible broadcast, Morse that people can hear, or small cores replicated over the air. Nobody knows who's listening, so it only ever reaches a room, and only `maybe`.
 
 ## Usage
@@ -171,6 +173,8 @@ Everyone any carrier sees: `{ id, name, best, reach, since, via }`, most recentl
 - `WaveCarrier({ broadcast, morse, replicator }, { prefer })`: wave-replicator's `Broadcast`, `MorseBroadcast` and `WaveReplicator` on one `Air`, each optional. Text goes as a broadcast, or as Morse with `prefer: 'morse'` or no broadcast. The replicator's connections take small cores, 4 KB at most.
 
 - `NostrCarrier(secret, { known, strangerLimit, since })`: `secret` is the 32-byte Nostr key. `attach(url, socket)` and `detach(url)` add and drop relays; a socket is anything that writes text frames and emits `data` and `close`. `known(pub)` says who's a contact; anyone else gets `strangerLimit` (10) messages a minute. `since` (seconds) asks relays only for newer messages; the carrier moves it on as messages come in.
+
+- `NtfyCarrier({ open, publish })`: `follow(url)` and `unfollow(url)` a topic; `reconnect(server)` after a subscription drops, asking for what came since. `open(url)` returns a socket that emits `data` and `close`; `publish(url, text)` resolves to `{ status, id }`.
 
 Both stream carriers take `timeout` (30 s) and `modes`, which is `['text', 'replicate']` by default; take one away to use a carrier for only messages or only replication.
 

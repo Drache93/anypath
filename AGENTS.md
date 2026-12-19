@@ -34,6 +34,7 @@ Don't relitigate these without the user.
 | `lib/ble.ts`        | `StreamCarrier` with ble-swarm's caps                                                                                 |
 | `lib/nostr.ts`      | Nostr direct messages (NIP-17) over relays, through a socket slice                                                    |
 | `lib/nostr/`        | The web globals nostr-tools needs, loaded on Bare only (`#nostr-globals`)                                             |
+| `lib/ntfy.ts`       | ntfy topics as channels: one WebSocket per server, publishing over HTTPS, through the app's opener and publisher      |
 | `lib/wave.ts`       | Sound: broadcast, Morse and a small-core replicator                                                                   |
 | `lib/history.ts`    | `Recorder` (a device's carriers into its own core) and `RemoteCarrier` (another device's carrier, read from its core) |
 | `docs/history.md`   | History from trusted devices, then trusted contacts: design and trust rules                                           |
