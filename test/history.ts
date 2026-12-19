@@ -268,3 +268,29 @@ test('another device that can’t be reached isn’t a way out, whatever it last
   t.is(remote.live(), false)
   t.is(remote.reaches(peer({ irc: ['ana'] })), 'maybe')
 })
+
+test('a closed recorder writes nothing more and does no more asks', async (t) => {
+  const { c, phone, pi, piRecorder } = pair()
+  pi.irc.welcome()
+  await piRecorder.flushed()
+  const length = pi.history.length
+
+  piRecorder.close()
+  c.tick(60_000)
+  pi.irc.emit('message', { from: 'ana', to: '#mesh', text: 'anyone on the ridge?', direct: false })
+  await phone.outbox.append({
+    from: 'phone',
+    id: 1,
+    via: 'irc',
+    address: 'bo',
+    channel: false,
+    text: 'hi'
+  })
+  await settle()
+  pi.irc.close()
+  await settle()
+  await piRecorder.flushed()
+
+  t.is(pi.history.length, length, 'nothing written')
+  t.alike(pi.irc.lines, [], 'nothing sent')
+})
