@@ -13,7 +13,7 @@
     "./hyperswarm": "./lib/hyperswarm.ts",
     "./ble": "./lib/ble.ts",
     "./wave": "./lib/wave.ts",
-    "./keep": "./lib/keep.ts",
+    "./history": "./lib/history.ts",
     "./nostr": "./lib/nostr.ts"
   },
   "imports": {

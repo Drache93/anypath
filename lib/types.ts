@@ -72,6 +72,13 @@ export interface Incoming {
   from: string
   text: string
   action?: string
+  // Where it was sent: a channel, or our own address for a direct message.
+  // Carriers that can tell say so.
+  to?: string
+  direct?: boolean
+  // When it was said, if not just now: set when it comes from another
+  // device's history (lib/history.ts).
+  at?: number
 }
 
 // Someone a carrier can see right now, or saw lately.

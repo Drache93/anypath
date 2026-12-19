@@ -1,6 +1,16 @@
 import EventEmitter from 'bare-events'
 import b4a from 'b4a'
-import type { Carrier, Caps, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './lib/types.ts'
+import type {
+  Carrier,
+  Caps,
+  CarrierState,
+  Incoming,
+  Outgoing,
+  Peer,
+  Reach,
+  Seen,
+  Sent
+} from './lib/types.ts'
 
 export interface Option {
   carrier: string
@@ -37,6 +47,11 @@ export interface AnyPathOptions {
   disabled?: string[]
   // Which someone an address belongs to, or null for a stranger.
   identify?: (carrier: string, address: string) => string | null
+  // The same message on the same network, from the same sender to the same
+  // place, this close in time, is one: heard here and found in another
+  // device's history, it's emitted once. Default 2 minutes.
+  window?: number
+  now?: () => number
 }
 
 const RANK: Record<Reach, number> = { now: 0, maybe: 1, no: 2 }
@@ -51,8 +66,11 @@ const RANK: Record<Reach, number> = { now: 0, maybe: 1, no: 2 }
 export default class AnyPath extends EventEmitter {
   carriers: Carrier[]
   identify: (carrier: string, address: string) => string | null
+  window: number
+  now: () => number
 
   _disabled: Set<string>
+  _recent: { key: string; at: number }[]
 
   constructor(carriers: Carrier[], opts: AnyPathOptions = {}) {
     super()
@@ -65,13 +83,16 @@ export default class AnyPath extends EventEmitter {
 
     this.carriers = [...carriers].sort((a, b) => rank(a) - rank(b))
     this.identify = opts.identify ?? (() => null)
+    this.window = opts.window ?? 2 * 60 * 1000
+    this.now = opts.now ?? Date.now
 
     this._disabled = new Set(opts.disabled)
+    this._recent = []
 
     for (const carrier of this.carriers) {
       carrier.on('update', () => this.emit('update'))
       carrier.on('sent', (sent) => this.emit('sent', sent))
-      carrier.on('message', (msg) => this.emit('message', msg))
+      carrier.on('message', (msg) => this._message(msg as Incoming))
       carrier.on('connection', (conn, info) => {
         if (this.enabled(carrier.name)) this.emit('connection', conn, info)
       })
@@ -139,6 +160,17 @@ export default class AnyPath extends EventEmitter {
     const sent = this.get(via)!.send(peer, out)
     sent.next = options.map((o) => o.carrier).filter((name) => name !== via)
     return sent
+  }
+
+  // Once per message: the same one again, as when it's in another device's
+  // history too, is dropped. Only exact copies, never a guess.
+  _message(msg: Incoming): void {
+    const at = msg.at ?? this.now()
+    const key = JSON.stringify([msg.via, msg.from, msg.to ?? null, msg.text, msg.action ?? null])
+    this._recent = this._recent.filter((r) => Math.abs(this.now() - r.at) <= this.window * 2)
+    if (this._recent.some((r) => r.key === key && Math.abs(r.at - at) <= this.window)) return
+    this._recent.push({ key, at })
+    this.emit('message', msg)
   }
 
   // Everyone any carrier sees, one entry per someone, most recently heard

@@ -1,0 +1,338 @@
+import EventEmitter from 'bare-events'
+import type AnyPath from '../index.ts'
+import type { CarrierState, Caps, Incoming, Peer, Seen, Sent } from './types.ts'
+
+// The slice of a Hypercore with JSON values that history is kept in: the
+// app opens the core, from the Corestore it already has, and replicates it.
+export interface Log<T> {
+  readonly length: number
+  append(value: T): Promise<unknown>
+  get(index: number): Promise<T>
+  on(event: 'append', listener: () => void): unknown
+}
+
+// A send another device asked of this one: it holds the carrier, the other
+// doesn't. `from` is the asking device, as the app names it.
+export interface Ask {
+  from: string
+  id: number
+  via: string
+  address: string
+  channel: boolean
+  text: string
+  action?: string
+}
+
+// What a device's carriers did, in order, each dated.
+export type Record =
+  | { type: 'message'; at: number; message: Incoming }
+  // A send's state, and who asked for it if another device did.
+  | { type: 'sent'; at: number; sent: Sent; ask: { from: string; id: number } | null }
+  // A carrier's state, caps and who it sees, whenever they change (at most
+  // once per `every`).
+  | { type: 'carrier'; at: number; via: string; state: CarrierState; caps: Caps; peers: Seen[] }
+
+// On every device: every message its own carriers bring in, every send and
+// how it went, and every change in a carrier, appended to `log`, its own
+// core, which its other devices replicate. History is all of those cores
+// together: a device that was away reads each from where it stopped, as
+// replication brings it, and none has a special role. One that stays on (a
+// Pi) just has fewer gaps. It also does what the others ask through their
+// outboxes (`follow`), with the carriers it holds, for a path only it has
+// up, as an IRC nick allows one connection.
+//
+// What came from other devices (a RemoteCarrier's) isn't recorded again:
+// it's in their cores already.
+//
+// Events: done (device, index), once a device's outbox has been read that far.
+export class Recorder extends EventEmitter {
+  paths: AnyPath
+  log: Log<Record>
+  now: () => number
+  every: number
+
+  _asks: WeakMap<Sent, { from: string; id: number }>
+  _tail: Promise<unknown>
+  _carriers: Map<string, string>
+  _timer: ReturnType<typeof setTimeout> | null
+  _at: number
+
+  constructor(paths: AnyPath, log: Log<Record>, opts: { now?: () => number; every?: number } = {}) {
+    super()
+    this.paths = paths
+    this.log = log
+    this.now = opts.now ?? Date.now
+    this.every = opts.every ?? 15_000
+
+    this._asks = new WeakMap()
+    this._tail = Promise.resolve()
+    this._carriers = new Map()
+    this._timer = null
+    this._at = -Infinity
+
+    paths.on('message', (msg) => {
+      const message = msg as Incoming
+      if (message.at !== undefined) return
+      this._append({ type: 'message', at: this.now(), message })
+    })
+    paths.on('sent', (s) => {
+      const sent = s as Sent
+      if (!this._remote(sent.via)) this._sent(sent)
+    })
+    paths.on('update', () => this._update())
+    this._carrierRecords()
+  }
+
+  // Do what a device asks in its outbox, from `done`, now and as it grows.
+  // `device` is whose outbox it is: an ask saying it's from anyone else is
+  // taken as from `device`, so no device can stand in for another.
+  follow(outbox: Log<Ask>, device: string, done = 0): void {
+    let reading = false
+    const read = async () => {
+      if (reading) return
+      reading = true
+      while (done < outbox.length) {
+        const ask = await outbox.get(done)
+        done++
+        if (valid(ask)) this._ask({ ...ask, from: device })
+        this.emit('done', device, done)
+      }
+      reading = false
+    }
+    outbox.on('append', read)
+    read()
+  }
+
+  flushed(): Promise<unknown> {
+    return this._tail
+  }
+
+  close(): void {
+    if (this._timer !== null) clearTimeout(this._timer)
+    this._timer = null
+  }
+
+  _ask(ask: Ask): void {
+    const carrier = this.paths.get(ask.via)
+    const who = { from: ask.from, id: ask.id }
+    if (carrier === null) {
+      const sent: Sent = {
+        id: 0,
+        via: null,
+        state: 'failed',
+        reason: 'NO_CARRIER',
+        address: null,
+        as: 'native',
+        next: []
+      }
+      return this._append({ type: 'sent', at: this.now(), sent, ask: who })
+    }
+    const peer: Peer = { channel: ask.channel, addresses: { [ask.via]: [ask.address] } }
+    const out =
+      ask.action === undefined ? { text: ask.text } : { text: ask.text, action: ask.action }
+    const sent = carrier.send(peer, out)
+    this._asks.set(sent, who)
+    this._sent(sent)
+  }
+
+  _sent(sent: Sent): void {
+    const ask = this._asks.get(sent) ?? null
+    this._append({ type: 'sent', at: this.now(), sent: { ...sent }, ask })
+  }
+
+  // Carriers changed: written now, or once `every` has passed since the
+  // last, and only those that differ from what was written.
+  _update(): void {
+    if (this._timer !== null) return
+    const wait = this._at + this.every - this.now()
+    if (wait <= 0) return this._carrierRecords()
+    this._timer = setTimeout(() => {
+      this._timer = null
+      this._carrierRecords()
+    }, wait)
+  }
+
+  _carrierRecords(): void {
+    this._at = this.now()
+    for (const carrier of this.paths.carriers) {
+      if (carrier instanceof RemoteCarrier) continue
+      const record = {
+        state: carrier.state,
+        caps: carrier.caps,
+        peers: carrier.peers()
+      }
+      const json = JSON.stringify(record)
+      if (this._carriers.get(carrier.name) === json) continue
+      this._carriers.set(carrier.name, json)
+      this._append({ type: 'carrier', at: this._at, via: carrier.name, ...record })
+    }
+  }
+
+  _remote(name: string | null): boolean {
+    return name !== null && this.paths.get(name) instanceof RemoteCarrier
+  }
+
+  _append(record: Record): void {
+    this._tail = this._tail.then(() => this.log.append(record))
+  }
+}
+
+// Another device's carrier, as a path of this one's, read from that
+// device's history core from `start` as replication brings it: it hears what
+// came in there, each message dated (`at`); its state, caps and peers are
+// that carrier's; and what it sends goes into this device's outbox, for the
+// other device to send, the result coming back through its history. One per
+// other device and carrier.
+//
+// Its `name` is its own (`irc via pi`); `network` is the carrier's (`irc`),
+// whose addresses it reads and the `via` its messages carry. This device's
+// own IRC carrier sits next to it, and AnyPath picks whichever is up.
+//
+// Events: those of a carrier (update, sent, message), and read (index), once
+// history has been read that far, for the app to save as the next `start`.
+export class RemoteCarrier extends EventEmitter {
+  name: string
+  network: string
+  history: Log<Record>
+  outbox: Log<Ask>
+  self: string
+  now: () => number
+  state: CarrierState
+  caps: Caps
+  read: number
+
+  _peers: { at: number; seen: Seen[] }
+  _sent: Map<number, Sent>
+  _next: number
+  _reading: boolean
+  _tail: Promise<unknown>
+
+  // `self`: this device, as the device that stays on names it.
+  constructor(
+    name: string,
+    network: string,
+    history: Log<Record>,
+    outbox: Log<Ask>,
+    opts: { self: string; caps: Caps; start?: number; now?: () => number }
+  ) {
+    super()
+    this.name = name
+    this.network = network
+    this.history = history
+    this.outbox = outbox
+    this.self = opts.self
+    this.now = opts.now ?? Date.now
+    this.state = 'off'
+    this.caps = opts.caps
+    this.read = opts.start ?? 0
+
+    this._peers = { at: 0, seen: [] }
+    this._sent = new Map()
+    // Ids carry on from the clock, so ones from an earlier run aren't reused.
+    this._next = this.now()
+    this._reading = false
+    this._tail = Promise.resolve()
+
+    history.on('append', () => this.update())
+  }
+
+  live(): boolean {
+    return this.state === 'on'
+  }
+
+  reaches(peer: Peer): 'now' | 'maybe' | 'no' {
+    if ((peer.addresses[this.network] ?? []).length === 0) return 'no'
+    return this.live() ? 'now' : 'maybe'
+  }
+
+  // Into the outbox, whether or not the held carrier is up now: the device
+  // holding it says how it went.
+  send(peer: Peer, out: { text: string; action?: string }): Sent {
+    const address = peer.addresses[this.network]?.[0] ?? null
+    const sent: Sent = {
+      id: this._next++,
+      via: this.name,
+      state: 'sending',
+      reason: null,
+      address,
+      as: 'native',
+      next: []
+    }
+    if (address === null) {
+      sent.state = 'failed'
+      sent.reason = 'NO_ADDRESS'
+      return sent
+    }
+    this._sent.set(sent.id, sent)
+    const ask: Ask = {
+      from: this.self,
+      id: sent.id,
+      via: this.network,
+      address,
+      channel: peer.channel,
+      text: out.text
+    }
+    if (out.action !== undefined) ask.action = out.action
+    this._tail = this._tail.then(() => this.outbox.append(ask))
+    return sent
+  }
+
+  peers(): Seen[] {
+    const ago = this.now() - this._peers.at
+    return this._peers.seen.map((s) => ({ ...s, carrier: this.name, since: s.since + ago }))
+  }
+
+  // Read what's new in history. Resolves once caught up.
+  async update(): Promise<void> {
+    if (this._reading) return
+    this._reading = true
+    while (this.read < this.history.length) {
+      const record = await this.history.get(this.read)
+      this.read++
+      this._apply(record)
+      this.emit('read', this.read)
+    }
+    this._reading = false
+  }
+
+  flushed(): Promise<unknown> {
+    return this._tail
+  }
+
+  _apply(record: Record): void {
+    if (record.type === 'message') {
+      if (record.message.via !== this.network) return
+      this.emit('message', { ...record.message, at: record.at })
+    } else if (record.type === 'carrier') {
+      if (record.via !== this.network) return
+      this.state = record.state
+      this.caps = record.caps
+      this._peers = { at: record.at, seen: record.peers }
+      this.emit('update')
+    } else if (record.ask !== null && record.ask.from === this.self) {
+      const sent = this._sent.get(record.ask.id)
+      if (sent === undefined) return
+      sent.state = record.sent.state
+      sent.reason = record.sent.reason
+      sent.as = record.sent.as
+      if (sent.state === 'failed' || sent.state === 'sent' || sent.state === 'delivered') {
+        this._sent.delete(sent.id)
+      }
+      this.emit('sent', sent)
+    }
+  }
+}
+
+// An ask, as it comes out of another device's outbox: checked before it's
+// done, and capped, as a carrier's own sends are.
+function valid(ask: any): ask is Ask {
+  return (
+    Number.isInteger(ask?.id) &&
+    typeof ask.via === 'string' &&
+    typeof ask.address === 'string' &&
+    typeof ask.channel === 'boolean' &&
+    typeof ask.text === 'string' &&
+    ask.text.length <= 4096 &&
+    (ask.action === undefined || typeof ask.action === 'string')
+  )
+}

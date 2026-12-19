@@ -2,20 +2,18 @@
 
 Most paths keep nothing for you. An IRC server without `chathistory` forgets a line once it has passed, a Meshtastic radio holds only a few packets, and a phone asleep in a pocket misses whatever was said meanwhile. The fix here is peer to peer: a device you trust that stayed on records what it saw, and your other devices read that record when they come back. First your own devices, then trusted contacts, for conversations you shared with them.
 
-## Step 1: your own always-on device
+## Step 1: your own devices
 
-`lib/keep.ts` keeps a client on an always-on device, a Raspberry Pi, an old phone or a desktop, and hands everything it does to your other devices.
+"I have data on a key; peers may have more." Every device keeps its own history core and replicates the others'. History is all of them together.
 
-- **`Keeper`**, on the always-on device, holds the client (an IRC connection, say) and turns each of its events into an entry: when it happened, what it was, and the client's properties just after. The app appends the entries to a log that its other devices replicate, a Hypercore with its own block encryption.
-- **`Kept`**, on each other device, stands in for the client. The app applies the log's entries to it in order, from where it stopped, and it emits the same events, with `kept.at` saying when each happened. Its methods (`privmsg`, say) turn into calls the app passes back to the keeper, which runs only the methods its spec names.
+- **`Recorder`** (`lib/history.ts`), on every device, appends to that device's own core everything its own carriers do: each message that comes in, dated; each send and how it went; and each change in a carrier's state, caps and peers (at most once per `every`). What came from another device isn't recorded again, since it's in that device's core already.
+- **Replication fills the gaps.** A device that was away reads each other device's core from where it stopped, as replication brings it. Nothing is replayed or fetched from the network, and no device is special: one that stays on, a Raspberry Pi say, just has fewer gaps. It can also hold every core for the others the way a blind peer does.
+- **`RemoteCarrier`**: another device's carrier, as a path of this one's (`irc via pi`). It reads that device's core and emits its messages with `at` set to when they were said. Its state, caps and peers are that carrier's. What it sends goes into this device's outbox, the other device's `Recorder` sends it with the carrier it holds, and the result comes back in its core. Its `network` (`irc`) is the carrier it stands for: it reads those addresses, and its messages carry that `via`.
+- **Every path stays usable everywhere.** A device keeps its own carriers next to the remote ones, and `AnyPath` routes over whichever is up. An IRC nick allows one connection, so whichever device holds it hears IRC and records it, and the others send through it while they can't connect themselves.
+- **Once per message.** The same message on the same network, from the same sender to the same place, within 2 minutes, is emitted once by `AnyPath`, whether it was heard here or found in another device's core. Only exact copies are dropped: nothing is guessed.
+- **Checked.** An ask from another device's outbox is checked and capped before it's sent, and it's taken as being from the device whose outbox it's in, so no device can answer for another.
 
-The log is the history. A phone that slept for an hour reads an hour of entries and has every line, dated as it was said. Nothing is fetched from the network, and nothing is lost as long as the keeper stayed up.
-
-The keeper owns the client, so it also owns the login. A network with one session per nick, like most IRC servers, then has one session, on the always-on device, and every other device goes through it. A device on the radio keeps the radio: a radio pairs with one device at a time, and LoRa has to work with no internet. So paths can be kept on different devices, each by whichever is best placed to hold it.
-
-What a keeper is trusted with: everything its client sees, and the login. It's your own device, linked the way your other devices are, so it's trusted as they are. The entries are encrypted at rest and on the wire, as every core is.
-
-Specs: `IRC` is the `Irc` slice that anypath's IRC carrier uses, so `new IrcCarrier().attach(kept)` works over a kept client. An app with more of IRC (channel lists, `WHOIS`) passes its own spec. Arguments must survive JSON, since entries go through a log.
+What a device is trusted with: everything its carriers see, and the logins they use. These are your own linked devices, and every core is encrypted at rest and on the wire.
 
 ## Step 2: trusted contacts (designed, not built)
 
@@ -45,4 +43,4 @@ The same check Autobase makes before it fast-forwards. Autobase jumps ahead to a
 
 ## Step 3: paths that keep history themselves
 
-Nostr relays store direct messages (NIP-17 gift wraps) for the people they're addressed to, so a device that was away asks its inbox relays for what came in since it was last online. The query starts 2 days before that, because NIP-17 sets a random timestamp up to 2 days in the past on purpose, and drops repeats by event id. No always-on device is needed for those. Bitchat's location channels are ephemeral and aren't stored, so a keeper is still the only way to catch up on them.
+Nostr relays store direct messages (NIP-17 gift wraps) for the people they're addressed to, so a device that was away asks its inbox relays for what came in since it was last online. The query starts 2 days before that, because NIP-17 sets a random timestamp up to 2 days in the past on purpose, and drops repeats by event id. No always-on device is needed for those. Bitchat's location channels are ephemeral and aren't stored, so one of your own devices having heard them is still the only way to catch up on them.

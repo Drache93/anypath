@@ -40,7 +40,7 @@ interface Nick {
 //
 // It knows who's in the channels it's in, and hears who speaks to it.
 //
-// Events: update, sent (Sent).
+// Events: update, sent (Sent), message (Incoming).
 export default class IrcCarrier extends EventEmitter {
   name: string
   caps: Caps
@@ -98,6 +98,13 @@ export default class IrcCarrier extends EventEmitter {
       message: (m: IrcMessage) => {
         this._nick(m.from).spoke = this.now()
         this.emit('update')
+        this.emit('message', {
+          via: this.name,
+          from: m.from,
+          text: m.text,
+          to: m.to,
+          direct: m.direct
+        })
       },
       close: () => this.detach()
     }

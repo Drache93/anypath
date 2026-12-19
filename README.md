@@ -180,24 +180,21 @@ A carrier implements `Carrier` from `lib/types.ts`: `name`, `state`, `caps`, `li
 
 ## History from devices you trust
 
-Most paths keep nothing: a line said on IRC while your phone sleeps is gone. anypath keeps history peer to peer instead. A device you trust that stays on, a Raspberry Pi or an old phone, holds the client, and your other devices replay what it saw.
+Most paths keep nothing: a line said on IRC while your phone sleeps is gone. anypath keeps history peer to peer instead. Every one of your devices appends what its own carriers see to its own core, and replicates the others' cores. A device that was away reads them from where it stopped, so whatever another device heard fills the gap.
 
 ```js
-import { Keeper, Kept, IRC } from 'anypath/keep'
+import { Recorder, RemoteCarrier } from 'anypath/history'
 
-// On the always-on device: every event the IRC client emits becomes an entry.
-const keeper = new Keeper(IRC)
-keeper.attach(irc)
-keeper.on('entry', (entry) => log.append(entry)) // a Hypercore your devices replicate
-outbox.on('call', (call) => keeper.call(call)) // only methods in the spec run
+// On every device: its own carriers, and the other device's as a path too.
+const remote = new RemoteCarrier('irc via pi', 'irc', piHistory, myOutbox, { self: 'phone', caps })
+const paths = new AnyPath([new IrcCarrier(), remote])
+const recorder = new Recorder(paths, myHistory) // what my carriers do, in my core
+recorder.follow(piOutbox, 'pi') // send what the other device asks, with my carriers
 
-// On your phone: a stand-in for the client, fed the log from where it stopped.
-const kept = new Kept(IRC, (call) => outbox.append(call))
-for (let i = kept.applied; i < log.length; i++) kept.apply(await log.get(i))
-new IrcCarrier().attach(kept) // kept.at dates each event while it's applied
+paths.on('message', (msg) => {}) // heard here or in the other's core, once; msg.at says when
 ```
 
-The keeper owns the login, so a network with one session per nick has one, on the always-on device. A device on a radio keeps its radio, so LoRa still works with no internet. History from trusted contacts, for conversations you shared, comes next; [docs/history.md](docs/history.md) sets out whose history is accepted, what it proves and its limits.
+The cores are Hypercores the app opens from its own Corestore and replicates over its own swarm. No device is special: one that stays on, a Raspberry Pi say, just has fewer gaps. An IRC nick allows one connection, so whichever device holds it records IRC, and the others send through it. History from trusted contacts, for conversations you shared, comes next. [docs/history.md](docs/history.md) sets out whose history is accepted, what it proves and its limits.
 
 ## Where it's going
 
