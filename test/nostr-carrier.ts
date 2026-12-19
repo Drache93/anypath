@@ -1,0 +1,282 @@
+import '#nostr-globals'
+import test from 'brittle'
+import * as pure from 'nostr-tools/pure'
+import * as nip17 from 'nostr-tools/nip17'
+import * as nip59 from 'nostr-tools/nip59'
+import NostrCarrier from '../lib/nostr.ts'
+import FakeRelay from './nostr/fake-relay.ts'
+import { clock, peer } from './fake.ts'
+
+function keys() {
+  const secret = pure.generateSecretKey()
+  return { secret, pub: pure.getPublicKey(secret) }
+}
+
+// Let queued frames go both ways until nothing moves.
+async function settle() {
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+async function setup(opts: { known?: (pub: string) => boolean } = {}) {
+  const c = clock(1_700_000_000_000)
+  const me = keys()
+  const relay = new FakeRelay()
+  const carrier = new NostrCarrier(me.secret, { now: c.now, known: opts.known })
+  carrier.attach(relay.url, relay.connect())
+  await settle()
+  return { c, me, relay, carrier }
+}
+
+test('off with no relay, connecting until a relay serves us, then on', async (t) => {
+  const me = keys()
+  const relay = new FakeRelay()
+  const carrier = new NostrCarrier(me.secret)
+
+  t.is(carrier.name, 'nostr')
+  t.is(carrier.state, 'off')
+  t.is(carrier.live(), false)
+
+  carrier.attach(relay.url, relay.connect())
+  t.is(carrier.state, 'connecting')
+
+  await settle()
+  t.is(carrier.state, 'on', 'after auth and the end of stored events')
+  t.is(carrier.live(), true)
+})
+
+test('caps: private, direct, internet, no replication', (t) => {
+  const carrier = new NostrCarrier(keys().secret)
+  t.is(carrier.caps.private, true)
+  t.is(carrier.caps.direct, true)
+  t.is(carrier.caps.replicate, false)
+  t.is(carrier.caps.range, 'internet')
+  t.is(carrier.caps.receipts, null)
+})
+
+test('answers the relay auth challenge with our key, for that relay', async (t) => {
+  const { relay, me } = await setup()
+
+  const [[, auth]] = relay.frames('AUTH') as [string, any][]
+  t.is(auth.kind, 22242)
+  t.is(auth.pubkey, me.pub)
+  t.ok(auth.tags.some((tag: string[]) => tag[0] === 'relay' && tag[1] === relay.url))
+  t.is(relay.sockets[0].authed, me.pub)
+})
+
+test('subscribes to gift wraps for us only, after auth', async (t) => {
+  const { relay, me } = await setup()
+
+  const reqs = relay.frames('REQ') as [string, string, any][]
+  const last = reqs.at(-1)!
+  t.alike(last[2].kinds, [1059])
+  t.alike(last[2]['#p'], [me.pub])
+})
+
+test('reaches anyone with a Nostr key while a relay is on', async (t) => {
+  const { carrier } = await setup()
+  const ivan = keys()
+
+  t.is(carrier.reaches(peer({ nostr: [ivan.pub] })), 'now')
+  t.is(carrier.reaches(peer({ irc: ['ivan'] })), 'no')
+})
+
+test('reaches only maybe while no relay is on', (t) => {
+  const carrier = new NostrCarrier(keys().secret)
+  t.is(carrier.reaches(peer({ nostr: [keys().pub] })), 'maybe')
+})
+
+test('a message goes out as a NIP-17 gift wrap the recipient can open', async (t) => {
+  const { relay, carrier, me } = await setup()
+  const ivan = keys()
+
+  const sent = carrier.send(peer({ nostr: [ivan.pub] }), { text: 'on the ridge' })
+  t.is(sent.via, 'nostr')
+  t.is(sent.state, 'sending')
+  t.is(sent.address, ivan.pub)
+
+  await settle()
+  const wraps = relay.events.filter((e) => e.kind === 1059)
+  t.is(wraps.length, 1)
+  t.unlike(wraps[0].pubkey, me.pub, 'signed by a one-time key')
+
+  const rumor = nip17.unwrapEvent(wraps[0], ivan.secret)
+  t.is(rumor.content, 'on the ridge')
+  t.is(rumor.pubkey, me.pub)
+})
+
+test('sent once a relay accepts it', async (t) => {
+  t.plan(2)
+  const { carrier } = await setup()
+
+  carrier.on('sent', (sent: any) => {
+    t.is(sent.state, 'sent')
+    t.is(sent.reason, null)
+  })
+  carrier.send(peer({ nostr: [keys().pub] }), { text: 'hi' })
+  await settle()
+})
+
+test('failed, with the relay reason, when every relay refuses it', async (t) => {
+  const { relay, carrier } = await setup()
+  relay.refuse = 'rate-limited: slow down'
+
+  const sent = carrier.send(peer({ nostr: [keys().pub] }), { text: 'hi' })
+  await settle()
+  t.is(sent.state, 'failed')
+  t.is(sent.reason, 'rate-limited: slow down')
+})
+
+test('sent if any one of several relays accepts it', async (t) => {
+  const { relay, carrier } = await setup()
+  const other = new FakeRelay('wss://other.test')
+  carrier.attach(other.url, other.connect())
+  await settle()
+  relay.refuse = 'blocked'
+
+  const sent = carrier.send(peer({ nostr: [keys().pub] }), { text: 'hi' })
+  await settle()
+  t.is(sent.state, 'sent')
+  t.is(other.events.filter((e) => e.kind === 1059).length, 1)
+})
+
+test('fails at once offline, without a key, or too long', async (t) => {
+  const offline = new NostrCarrier(keys().secret)
+  t.is(offline.send(peer({ nostr: [keys().pub] }), { text: 'hi' }).reason, 'NOSTR_OFFLINE')
+
+  const { carrier } = await setup()
+  t.is(carrier.send(peer({ irc: ['ivan'] }), { text: 'hi' }).reason, 'NO_KEY')
+
+  const long = 'x'.repeat(carrier.caps.text + 1)
+  t.is(carrier.send(peer({ nostr: [keys().pub] }), { text: long }).reason, 'TOO_LONG')
+})
+
+test('a message to us comes in, from its sender', async (t) => {
+  const { relay, carrier, me } = await setup()
+  const ana = keys()
+
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+  relay.inject(nip17.wrapEvent(ana.secret, { publicKey: me.pub }, 'meet at the hut'))
+  await settle()
+
+  t.alike(got, [{ via: 'nostr', from: ana.pub, text: 'meet at the hut' }])
+})
+
+test('the same wrap from two relays comes in once', async (t) => {
+  const { relay, carrier, me } = await setup()
+  const other = new FakeRelay('wss://other.test')
+  carrier.attach(other.url, other.connect())
+  await settle()
+
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+  const wrap = nip17.wrapEvent(keys().secret, { publicKey: me.pub }, 'once')
+  relay.inject(wrap)
+  other.inject(wrap)
+  await settle()
+
+  t.is(got.length, 1)
+})
+
+test('a wrap with a broken signature is dropped unread', async (t) => {
+  const { relay, carrier, me } = await setup()
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+
+  const wrap = nip17.wrapEvent(keys().secret, { publicKey: me.pub }, 'forged')
+  relay.sockets[0]._push(['EVENT', 'x', { ...wrap, created_at: wrap.created_at + 1 }])
+  await settle()
+
+  t.is(got.length, 0)
+})
+
+test('a seal claiming someone else is dropped', async (t) => {
+  const { relay, carrier, me } = await setup()
+  const ana = keys()
+  const eve = keys()
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+
+  const rumor = nip59.createRumor({ kind: 14, content: 'trust me', tags: [] }, ana.secret)
+  const seal = nip59.createSeal({ ...rumor }, eve.secret, me.pub)
+  relay.inject(nip59.createWrap(seal, me.pub))
+  await settle()
+
+  t.is(got.length, 0)
+})
+
+test('frames that are too big or not JSON are refused unread', async (t) => {
+  const { relay, carrier } = await setup()
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+
+  relay.sockets[0].raw('not json')
+  relay.sockets[0].raw('["EVENT","x",' + '"'.padEnd(200_000, 'x') + '"]')
+  await settle()
+
+  t.is(got.length, 0)
+  t.is(carrier.state, 'on', 'and the carrier carries on')
+})
+
+test('strangers are rate limited, contacts are not', async (t) => {
+  const ana = keys()
+  const { relay, carrier, me } = await setup({ known: (pub) => pub === ana.pub })
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m.from))
+
+  const stranger = keys()
+  for (let i = 0; i < 20; i++) {
+    relay.inject(nip17.wrapEvent(stranger.secret, { publicKey: me.pub }, 'buy ' + i))
+    relay.inject(nip17.wrapEvent(ana.secret, { publicKey: me.pub }, 'hi ' + i))
+  }
+  await settle()
+
+  t.is(got.filter((f) => f === ana.pub).length, 20)
+  t.ok(got.filter((f) => f === stranger.pub).length <= carrier.strangerLimit)
+})
+
+test('who wrote to us shows in peers', async (t) => {
+  const { relay, carrier, me, c } = await setup()
+  const ana = keys()
+
+  relay.inject(nip17.wrapEvent(ana.secret, { publicKey: me.pub }, 'hi'))
+  await settle()
+  c.tick(5000)
+
+  const [seen] = carrier.peers()
+  t.is(seen.carrier, 'nostr')
+  t.is(seen.address, ana.pub)
+  t.is(seen.since, 5000)
+  t.is(seen.reach, 'now')
+})
+
+test('a relay closing is let go; the last one going turns the carrier off', async (t) => {
+  const { relay, carrier } = await setup()
+
+  relay.sockets[0].destroy()
+  await settle()
+  t.is(carrier.state, 'off')
+})
+
+test('detach hangs up on a relay', async (t) => {
+  const { relay, carrier } = await setup()
+
+  carrier.detach(relay.url)
+  await settle()
+  t.is(relay.sockets.length, 0)
+  t.is(carrier.state, 'off')
+})
+
+test('resubscribes from the newest message seen, less two days for backdated wraps', async (t) => {
+  const { relay, carrier, me } = await setup()
+  relay.inject(nip17.wrapEvent(keys().secret, { publicKey: me.pub }, 'hi'))
+  await settle()
+  const newest = Math.max(...relay.events.map((e) => e.created_at))
+
+  carrier.detach(relay.url)
+  carrier.attach(relay.url, relay.connect())
+  await settle()
+
+  const last = (relay.frames('REQ') as [string, string, any][]).at(-1)!
+  t.is(last[2].since, newest - 2 * 24 * 60 * 60)
+})

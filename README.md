@@ -59,13 +59,14 @@ It doesn't touch hardware or sockets itself. The app connects the radio, the IRC
 | **Hyperswarm**        | Peers online, by public key                | 64 KB, files too    | `delivered`                           | yes                                             |
 | **Bluetooth**         | Peers in the room, over ble-swarm          | 4 KB, files to 1 MB | `delivered`                           | yes                                             |
 | **Sound**             | Whoever is listening in the room           | 1 KB, or 64 B Morse | none, ends `sent`                     | no                                              |
-| **Nostr** (next)      | Anyone with an npub, via relays            | about 16 KB         | from apps that send them              | yes, NIP-17 gift wraps                          |
+| **Nostr**             | Anyone with a Nostr key, via relays        | 16 KB               | none, ends `sent` once a relay has it | yes, NIP-17 gift wraps                          |
 
 The numbers come from each carrier's `caps`, and the Bluetooth and sound ones are guesses until they're measured between two real phones.
 
 - **LoRa** works through a [bare-meshtastic](https://github.com/holepunchto/bare-meshtastic) `Client`. A node counts as reachable while any packet has been heard from the mesh in the window (a message, a position, telemetry), so nodes count as heard even when nobody's talking. Signal and hop count show up in `peers()`.
 - **IRC** works through any client with the small `Irc` shape in `lib/types.ts`. Bridges that put mesh users on IRC as `name|mt` (Meshtastic), `name|mc` (MeshCore) or `name|bc` (Bitchat) are recognised, and the network shows in each peer's `detail`, so a DM to a node over IRC is just a message to that nick.
 - **Hyperswarm** and **Bluetooth** are both `StreamCarrier`s: messages on their own protomux channel, each answered when it arrives, and every connection also handed to the app for replication (a Corestore, a drive, an Autobase).
+- **Nostr** sends standard NIP-17 direct messages, so any Nostr client can read them, and relays hold them for people who are offline. The app opens each relay's WebSocket ([bare-ws](https://github.com/holepunchto/bare-ws) on Bare) and hands it over; the carrier answers the relay's auth challenge, subscribes to messages for us and publishes to every relay that's on. Incoming wraps are checked before they're read: size, the wrap's own signature, and that the seal and the message name the same author. Strangers get a few messages a minute; contacts aren't limited.
 - **Sound** goes through [wave-replicator](https://github.com/holepunchto/wave-replicator): an inaudible broadcast, Morse that people can hear, or small cores replicated over the air. Nobody knows who's listening, so it only ever reaches a room, and only `maybe`.
 
 ## Usage
@@ -152,13 +153,14 @@ Everyone any carrier sees: `{ id, name, best, reach, since, via }`, most recentl
 
 ### Delivery states
 
-| Path                  | States                                                                      |
-| --------------------- | --------------------------------------------------------------------------- |
-| LoRa direct           | `sending` → `delivered` or `failed`                                         |
-| LoRa channel          | `sending` → `relayed` (another radio repeated it, nothing more) or `failed` |
-| IRC                   | `sent`, since IRC has no receipts                                           |
-| Hyperswarm, Bluetooth | `sending` → `delivered` once the peer answers, or `failed` with `TIMEOUT`   |
-| Sound                 | `sent` once it's played                                                     |
+| Path                  | States                                                                       |
+| --------------------- | ---------------------------------------------------------------------------- |
+| LoRa direct           | `sending` → `delivered` or `failed`                                          |
+| LoRa channel          | `sending` → `relayed` (another radio repeated it, nothing more) or `failed`  |
+| IRC                   | `sent`, since IRC has no receipts                                            |
+| Hyperswarm, Bluetooth | `sending` → `delivered` once the peer answers, or `failed` with `TIMEOUT`    |
+| Sound                 | `sent` once it's played                                                      |
+| Nostr                 | `sending` → `sent` once any relay takes it, or `failed` if every one refuses |
 
 ### Carrier constructors
 
@@ -167,6 +169,8 @@ Everyone any carrier sees: `{ id, name, best, reach, since, via }`, most recentl
 - `HyperswarmCarrier(swarm, { modes })`: reaches whoever is connected, by public key (hex).
 - `BleCarrier(bt, { modes, pipe, maxReplicate })`: the same over ble-swarm. `pipe` sets the throughput it reports (`gatt` is slower than `l2cap`), `maxReplicate` (1 MB) the largest thing worth replicating.
 - `WaveCarrier({ broadcast, morse, replicator }, { prefer })`: wave-replicator's `Broadcast`, `MorseBroadcast` and `WaveReplicator` on one `Air`, each optional. Text goes as a broadcast, or as Morse with `prefer: 'morse'` or no broadcast. The replicator's connections take small cores, 4 KB at most.
+
+- `NostrCarrier(secret, { known, strangerLimit, since })`: `secret` is the 32-byte Nostr key. `attach(url, socket)` and `detach(url)` add and drop relays; a socket is anything that writes text frames and emits `data` and `close`. `known(pub)` says who's a contact; anyone else gets `strangerLimit` (10) messages a minute. `since` (seconds) asks relays only for newer messages; the carrier moves it on as messages come in.
 
 Both stream carriers take `timeout` (30 s) and `modes`, which is `['text', 'replicate']` by default; take one away to use a carrier for only messages or only replication.
 
@@ -197,7 +201,7 @@ The keeper owns the login, so a network with one session per nick has one, on th
 
 ## Where it's going
 
-- **Nostr** is next: private messages as standard NIP-17 gift wraps over relays the user picks, readable by any Nostr client, with relays holding messages for people who are offline.
+- **Nostr files**: NIP-17 file messages carrying the keys to a file kept on the sender's device and pulled over Hyperswarm or Bluetooth.
 - **History from trusted contacts**, for the conversations you shared, as [docs/history.md](docs/history.md) sets out.
 - **Bitchat** after that, through its Nostr location channels and its frames over Meshtastic.
 - **Proofs for strangers** (work, being nearby, an introduction) reported by each carrier, as above.
