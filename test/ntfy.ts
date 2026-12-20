@@ -201,3 +201,33 @@ test('followed topics show in peers', async (t) => {
   t.is(seen.address, ALERTS)
   t.is(seen.reach, 'now')
 })
+
+test('works where URL has no origin, as on some Bare runtimes', async (t) => {
+  const Real = globalThis.URL
+  class NoOrigin extends Real {
+    get origin(): string {
+      return undefined as unknown as string
+    }
+  }
+  globalThis.URL = NoOrigin as typeof URL
+  t.teardown(() => {
+    globalThis.URL = Real
+  })
+
+  const { server, carrier } = setup([ALERTS])
+  await settle()
+  t.is(server.sockets.length, 1)
+  t.alike(server.sockets[0].topics, ['alerts'])
+  carrier.reconnect(SERVER)
+  carrier.unfollow(ALERTS)
+  await settle()
+  t.is(server.sockets.length, 0)
+})
+
+test('unfollowing something that is not a topic URL does nothing', async (t) => {
+  const { server, carrier } = setup([ALERTS])
+  await settle()
+  carrier.unfollow('undefined/alerts')
+  await settle()
+  t.is(server.sockets.length, 1)
+})

@@ -113,7 +113,13 @@ export default class NtfyCarrier extends EventEmitter {
   }
 
   unfollow(url: string): void {
-    const { origin, topic } = parse(url)
+    let parsed
+    try {
+      parsed = parse(url)
+    } catch {
+      return // not a topic URL, so never followed
+    }
+    const { origin, topic } = parsed
     const server = this._servers.get(origin)
     if (server === undefined || !server.topics.delete(topic)) return
     if (server.topics.size === 0) {
@@ -127,7 +133,7 @@ export default class NtfyCarrier extends EventEmitter {
 
   // Subscribe again after a drop, for everything since the last message.
   reconnect(origin: string): void {
-    const server = this._servers.get(new URL(origin).origin)
+    const server = this._servers.get(originOf(new URL(origin)))
     if (server === undefined || server.socket !== null) return
     this._subscribe(server)
   }
@@ -303,7 +309,12 @@ export default class NtfyCarrier extends EventEmitter {
 export function parse(url: string): { origin: string; topic: string } {
   const parsed = new URL(url)
   const parts = parsed.pathname.split('/').filter((p) => p !== '')
-  return { origin: parsed.origin, topic: parts[parts.length - 1] ?? '' }
+  return { origin: originOf(parsed), topic: parts[parts.length - 1] ?? '' }
+}
+
+// Spelled out: some Bare runtimes' URL has no `origin`.
+function originOf(url: URL): string {
+  return url.protocol + '//' + url.host
 }
 
 function wsOrigin(origin: string): string {
