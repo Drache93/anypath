@@ -30,6 +30,9 @@ export interface Ask {
 export interface Query {
   from: string
   id: number
+  // When it was asked: one read much later has nobody waiting, so it's
+  // skipped (`stale`).
+  at: number
   via: string
   query: string
   arg: string
@@ -69,6 +72,9 @@ export class Recorder extends EventEmitter {
   log: Log<Record>
   now: () => number
   every: number
+  // A question older than this (or dated this far ahead, by a clock that's
+  // off) is skipped. Wide, as devices' clocks differ.
+  stale: number
 
   _asks: WeakMap<Sent, { from: string; id: number }>
   _tail: Promise<unknown>
@@ -78,12 +84,17 @@ export class Recorder extends EventEmitter {
   _off: (() => void)[]
   _at: number
 
-  constructor(paths: AnyPath, log: Log<Record>, opts: { now?: () => number; every?: number } = {}) {
+  constructor(
+    paths: AnyPath,
+    log: Log<Record>,
+    opts: { now?: () => number; every?: number; stale?: number } = {}
+  ) {
     super()
     this.paths = paths
     this.log = log
     this.now = opts.now ?? Date.now
     this.every = opts.every ?? 15_000
+    this.stale = opts.stale ?? 5 * 60_000
 
     this._asks = new WeakMap()
     this._tail = Promise.resolve()
@@ -169,13 +180,21 @@ export class Recorder extends EventEmitter {
     this._sent(sent)
   }
 
+  // Asked, unless it's stale; a carrier that throws or rejects is an answer
+  // too, never an error left unhandled.
   async _query(query: Query): Promise<void> {
+    if (Math.abs(this.now() - query.at) > this.stale) return
     const carrier = this.paths.get(query.via)
     const ask = { from: query.from, id: query.id }
-    const answer: Answer =
-      carrier?.query === undefined
-        ? { ok: false, reason: 'NO_CARRIER' }
-        : await carrier.query(query.query, query.arg)
+    let answer: Answer
+    try {
+      answer =
+        carrier?.query === undefined
+          ? { ok: false, reason: 'NO_CARRIER' }
+          : await carrier.query(query.query, query.arg)
+    } catch {
+      answer = { ok: false, reason: 'FAILED' }
+    }
     if (!this._closed) this._append({ type: 'answer', at: this.now(), ask, answer })
   }
 
@@ -345,7 +364,14 @@ export class RemoteCarrier extends EventEmitter {
   query(name: string, arg: string): Promise<Answer> {
     if (!this.live()) return Promise.resolve({ ok: false, reason: 'OFFLINE' })
     const id = this._next++
-    const query: Query = { from: this.self, id, via: this.network, query: name, arg }
+    const query: Query = {
+      from: this.self,
+      id,
+      at: this.now(),
+      via: this.network,
+      query: name,
+      arg
+    }
     this._tail = this._tail.then(() => this.outbox.append(query))
     return new Promise((resolve) => {
       const timer = setTimeout(() => answered({ ok: false, reason: 'TIMEOUT' }), this.timeout)
@@ -429,6 +455,7 @@ export class RemoteCarrier extends EventEmitter {
 function validQuery(query: any): query is Query {
   return (
     Number.isInteger(query?.id) &&
+    typeof query.at === 'number' &&
     typeof query.via === 'string' &&
     typeof query.query === 'string' &&
     typeof query.arg === 'string' &&

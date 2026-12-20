@@ -13,6 +13,9 @@ import type {
   Sent
 } from './types.ts'
 
+// What may follow WHOIS: one nick, no masks, lists or channels.
+const NICK = /^[^\s,*?!@#:][^\s,*?!@]{0,63}$/
+
 const CAPS: Caps = {
   // Longer text is split into several lines. Onto a mesh, a bridge
   // takes 150 bytes at most.
@@ -177,6 +180,8 @@ export default class IrcCarrier extends EventEmitter {
     if (!this.live()) return Promise.resolve({ ok: false, reason: 'IRC_OFFLINE' })
     const irc = this.irc!
     if (irc.whois === undefined) return Promise.resolve({ ok: false, reason: 'UNKNOWN_QUERY' })
+    // A nick and nothing else: no spaces or line breaks to start another line.
+    if (!NICK.test(arg)) return Promise.resolve({ ok: false, reason: 'BAD_QUERY' })
     const wanted = arg.toLowerCase()
     return new Promise((resolve) => {
       const done = (answer: Answer) => {

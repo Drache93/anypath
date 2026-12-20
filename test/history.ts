@@ -392,6 +392,7 @@ test('a question with no carrier to ask is answered as such', async (t) => {
   await phone.outbox.append({
     from: 'phone',
     id: 1,
+    at: 1000,
     via: 'lora',
     query: 'whois',
     arg: 'ana'
@@ -446,4 +447,64 @@ test('a record of a kind it doesn’t know is passed over', async (t) => {
   await phoneRemote.update()
   t.is(phoneRemote.state, 'on')
   t.is(phoneRemote.read, pi.history.length)
+})
+
+test('a question whose carrier fails is answered as failed, and asks go on', async (t) => {
+  const { pi, phone, piRecorder } = pair()
+  pi.irc.welcome()
+  pi.carrier.query = () => {
+    throw new Error('boom')
+  }
+  await phone.outbox.append({
+    from: 'phone',
+    id: 1,
+    at: 1000,
+    via: 'irc',
+    query: 'whois',
+    arg: 'ana'
+  } as any)
+  await settle()
+  pi.carrier.query = () => Promise.reject(new Error('later boom'))
+  await phone.outbox.append({
+    from: 'phone',
+    id: 2,
+    at: 1000,
+    via: 'irc',
+    query: 'whois',
+    arg: 'ana'
+  } as any)
+  await settle()
+  await piRecorder.flushed()
+  const answers = (await records(pi.history)).filter((r) => r.type === 'answer') as any[]
+  t.alike(
+    answers.map((r) => r.answer),
+    [
+      { ok: false, reason: 'FAILED' },
+      { ok: false, reason: 'FAILED' }
+    ]
+  )
+})
+
+test('a question asked long ago is skipped: nobody waits for its answer', async (t) => {
+  const { c, pi, phone, piRecorder } = pair()
+  pi.irc.welcome()
+  const at = c.now()
+  c.tick(10 * 60_000)
+  await phone.outbox.append({
+    from: 'phone',
+    id: 1,
+    at,
+    via: 'irc',
+    query: 'whois',
+    arg: 'ana'
+  } as any)
+  await settle()
+  await piRecorder.flushed()
+  t.alike(
+    pi.irc.lines.filter((l) => l.startsWith('WHOIS')),
+    [],
+    'not asked'
+  )
+  const answers = (await records(pi.history)).filter((r) => r.type === 'answer')
+  t.is(answers.length, 0, 'and nothing written for good')
 })

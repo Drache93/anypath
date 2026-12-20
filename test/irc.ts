@@ -257,3 +257,11 @@ test('whois: a server that never answers times out', async (t) => {
   irc.welcome()
   t.alike(await carrier.query('whois', 'ana'), { ok: false, reason: 'TIMEOUT' })
 })
+
+test('whois: only a nick is asked, never another line', async (t) => {
+  const { irc, carrier } = on()
+  t.alike(await carrier.query('whois', 'ana\r\nQUIT'), { ok: false, reason: 'BAD_QUERY' })
+  t.alike(await carrier.query('whois', 'ana bo'), { ok: false, reason: 'BAD_QUERY' })
+  t.alike(await carrier.query('whois', ''), { ok: false, reason: 'BAD_QUERY' })
+  t.alike(irc.lines, [])
+})
