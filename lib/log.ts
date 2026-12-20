@@ -2,7 +2,7 @@ import EventEmitter from 'bare-events'
 import b4a from 'b4a'
 import c from 'compact-encoding'
 import { blake2b } from '@noble/hashes/blake2.js'
-import type { Caps, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
+import type { Caps, CarrierState, Incoming, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
 
 // The slices of a Corestore and its Hypercores this uses. The app owns the
 // store and hands it over; the carrier never makes one.
@@ -498,7 +498,7 @@ export default class LogCarrier extends EventEmitter {
         this._answered(id, entry.seen)
         if (entry.text === '') continue
         read = true
-        const msg: Record<string, unknown> = {
+        const msg: Incoming = {
           via: this.name,
           from: id,
           id: key + ':' + index,
