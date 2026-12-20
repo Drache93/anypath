@@ -250,3 +250,89 @@ test('a closed relay is let go', async (t) => {
   await settle()
   t.is(carrier.state, 'off')
 })
+
+test('watching cells: who is there and how much was said, without following or announcing', async (t) => {
+  const { c, relay, carrier } = await setup()
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m))
+
+  carrier.watch(['sx2wn', 'SX2TY'])
+  await settle()
+  const [, , filter] = relay.frames('REQ').at(-1) as [string, string, any]
+  t.alike(filter['#g'], [SOFIA, 'sx2wn', 'sx2ty'], 'one subscription for followed and watched')
+  t.alike(carrier.watched(), ['sx2wn', 'sx2ty'])
+  t.alike(carrier.followed(), [SOFIA], 'watching is not following')
+
+  const at = 1_700_000_000 - 60
+  relay.inject(said('snow on top', { cell: 'sx2wn' }))
+  relay.inject(
+    pure.finalizeEvent(
+      { kind: 20001, created_at: at, tags: [['g', 'sx2ty']], content: '' },
+      pure.generateSecretKey()
+    )
+  )
+  await settle()
+
+  t.is(got.length, 0, 'a watched cell’s messages are counted, not delivered')
+  t.alike(carrier.activity('sx2wn'), { here: 1, messages: 1, last: 1_700_000_000_000 })
+  t.alike(carrier.activity('sx2ty'), { here: 1, messages: 0, last: null })
+  t.alike(carrier.activity('u33d'), { here: 0, messages: 0, last: null }, 'a cell never seen')
+  t.is(carrier.peers().length, 0, 'nobody in a watched cell is in peers')
+
+  carrier.announce()
+  await settle()
+  const ours = relay.ephemeral.filter((e) => e.kind === 20001 && e.pubkey !== undefined)
+  const where = ours
+    .filter((e) => e.pubkey === derive(seed(), e.tags[0][1]).publicKey)
+    .map((e) => e.tags[0][1])
+  t.alike(where, [SOFIA], 'presence only where followed')
+
+  c.tick(5 * 60_000)
+  t.is(carrier.activity('sx2wn').here, 0, 'here means the last five minutes')
+  t.is(carrier.activity('sx2wn').messages, 1, 'messages count for the last hour')
+  c.tick(60 * 60_000)
+  t.alike(carrier.activity('sx2wn'), { here: 0, messages: 0, last: 1_700_000_000_000 })
+
+  carrier.watch([])
+  await settle()
+  const [, , after] = relay.frames('REQ').at(-1) as [string, string, any]
+  t.alike(after['#g'], [SOFIA])
+})
+
+test('activity in a followed cell counts too, and its messages still come in', async (t) => {
+  const { relay, carrier } = await setup()
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m.text))
+  carrier.watch([SOFIA])
+
+  relay.inject(said('hi'))
+  await settle()
+  t.alike(got, ['hi'])
+  t.is(carrier.activity(SOFIA).messages, 1)
+})
+
+test('old events say when they were sent, not when they arrived', async (t) => {
+  const { relay, carrier } = await setup()
+  carrier.watch(['sx2wn'])
+  const old = pure.finalizeEvent(
+    {
+      kind: 20000,
+      created_at: 1_700_000_000 - 30 * 60,
+      tags: [['g', 'sx2wn']],
+      content: 'earlier'
+    },
+    pure.generateSecretKey()
+  )
+  relay.inject(old)
+  await settle()
+  t.alike(carrier.activity('sx2wn'), {
+    here: 0,
+    messages: 1,
+    last: (1_700_000_000 - 30 * 60) * 1000
+  })
+})
+
+test('a watched cell that is not a geohash is refused', (t) => {
+  const carrier = new GeoCarrier(seed())
+  t.exception(() => carrier.watch(['sofia']))
+})

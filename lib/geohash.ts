@@ -7,6 +7,7 @@ const CELL = /^[0-9bcdefghjkmnpqrstuvwxyz]{1,12}$/
 // Bitchat's channel levels, by geohash length.
 const LEVELS: Record<number, string> = {
   2: 'region',
+  3: 'province',
   4: 'province',
   5: 'city',
   6: 'neighborhood',
@@ -43,6 +44,63 @@ export function center(geohash: string): { lat: number; lon: number } {
     }
   }
   return { lat: (lat[0] + lat[1]) / 2, lon: (lon[0] + lon[1]) / 2 }
+}
+
+// The cell of a given length that holds a position.
+export function encode(lat: number, lon: number, length: number): string {
+  const lats = [-90, 90]
+  const lons = [-180, 180]
+  let cell = ''
+  let bits = 0
+  let count = 0
+  let even = true
+  while (cell.length < length) {
+    const range = even ? lons : lats
+    const value = even ? lon : lat
+    const mid = (range[0] + range[1]) / 2
+    bits <<= 1
+    if (value >= mid) {
+      bits |= 1
+      range[0] = mid
+    } else {
+      range[1] = mid
+    }
+    even = !even
+    if (++count === 5) {
+      cell += BASE32[bits]
+      bits = 0
+      count = 0
+    }
+  }
+  return cell
+}
+
+// The cells of the same length around a cell: eight, or fewer at a pole.
+// Across the date line they wrap.
+export function neighbours(geohash: string): string[] {
+  const { lat, lon } = center(geohash)
+  const { height, width } = size(geohash.length)
+  const cells: string[] = []
+  for (const dy of [1, 0, -1]) {
+    for (const dx of [-1, 0, 1]) {
+      if (dx === 0 && dy === 0) continue
+      const la = lat + dy * height
+      if (la > 90 || la < -90) continue
+      let lo = lon + dx * width
+      if (lo >= 180) lo -= 360
+      if (lo < -180) lo += 360
+      cells.push(encode(la, lo, geohash.length))
+    }
+  }
+  return cells
+}
+
+// A cell's height and width in degrees.
+function size(length: number): { height: number; width: number } {
+  const bits = length * 5
+  const lonBits = Math.ceil(bits / 2)
+  const latBits = bits - lonBits
+  return { height: 180 / 2 ** latBits, width: 360 / 2 ** lonBits }
 }
 
 // Bitchat's relay list (`relays/online_relays_gps.csv` in its repo): a
