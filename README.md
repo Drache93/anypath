@@ -62,6 +62,7 @@ It doesn't touch hardware or sockets itself. The app connects the radio, the IRC
 | **Nostr**             | Anyone with a Nostr key, via relays        | 16 KB               | none, ends `sent` once a relay has it    | yes, NIP-17 gift wraps                          |
 | **ntfy**              | Topics you follow, on any ntfy server      | 4 KB                | none, ends `sent` once the server has it | no, the server reads it                         |
 | **Geo** (Bitchat)     | Everyone in a geohash cell, via relays     | 2 KB                | none, ends `sent` once a relay has it    | no, public to the cell                          |
+| **Log**               | Contacts, over any link, hop by hop        | 4 KB                | `relayed`, then `delivered`              | yes, each log has its own key                   |
 
 The numbers come from each carrier's `caps`, and the Bluetooth and sound ones are guesses until they're measured between two real phones.
 
@@ -71,6 +72,7 @@ The numbers come from each carrier's `caps`, and the Bluetooth and sound ones ar
 - **Nostr** sends standard NIP-17 direct messages, so any Nostr client can read them, and relays hold them for people who are offline. The app opens each relay's WebSocket ([bare-ws](https://github.com/holepunchto/bare-ws) on Bare) and hands it over; the carrier answers the relay's auth challenge, subscribes to messages for us and publishes to every relay that's on. Incoming wraps are checked before they're read: size, the wrap's own signature, and that the seal and the message name the same author. Strangers get a few messages a minute; contacts aren't limited.
 - **ntfy** follows topics on any [ntfy](https://ntfy.sh) server, yours or ntfy.sh, so one app catches them instead of a separate ntfy app. A topic is a channel, addressed by its URL. The app gives the carrier two functions: open a WebSocket to a URL, and publish text to a topic over HTTPS (adding auth if the server wants it). The carrier keeps one subscription per server for all its topics, asks for what it missed when the app reconnects it, and doesn't hear its own messages back.
 - **Geo** is Bitchat's location channels: public chat in a geohash cell (`sx8dc`, about a town) over Nostr, so ekho users and Bitchat users in the same place talk in one channel. A cell is a channel, addressed by its geohash. Messages and presence are ephemeral events, passed on by relays and not kept, so there's no history. Each cell has its own key, derived from one seed, so what you say in one cell can't be tied to another cell or to your Nostr key. Bitchat listens on the five relays nearest a cell from its published list; `anypath/geohash` reads that list and picks the same five, so the app can attach them. Presence goes only to region, province and city cells, never smaller ones, which would say where you are. Each cell takes a few dozen messages a minute; the rest are dropped.
+- **Log** carries a conversation as two Hypercores, one written by each side, replicated over every connection the app hands it: Bluetooth now, Hyperswarm too. A message written while the two are apart waits in your log and goes when they're close. Each side answers what it read with an entry of its own, so `delivered` comes back however the log travelled. Any device that holds a log carries it on, which lets a message hop: one of your devices, or one of theirs, or with `carry(key)` a device that holds only the log's key and can't read it. Each log is encrypted with its own key, handed over by a private path (in person, say).
 - **Sound** goes through [wave-replicator](https://github.com/holepunchto/wave-replicator): an inaudible broadcast, Morse that people can hear, or small cores replicated over the air. Nobody knows who's listening, so it only ever reaches a room, and only `maybe`.
 
 ## Usage
@@ -166,6 +168,7 @@ Everyone any carrier sees: `{ id, name, best, reach, since, via }`, most recentl
 | Sound                 | `sent` once it's played                                                      |
 | Nostr                 | `sending` → `sent` once any relay takes it, or `failed` if every one refuses |
 | Geo                   | the same as Nostr                                                            |
+| Log                   | `sending` → `relayed` (another device has it) → `delivered` (one of theirs)  |
 
 ### Carrier constructors
 
@@ -180,6 +183,8 @@ Everyone any carrier sees: `{ id, name, best, reach, since, via }`, most recentl
 - `GeoCarrier(seed, { nick, limit })`: `seed` is 32 secret bytes, kept by the app, that each cell's key comes from. `follow(cell)` and `unfollow(cell)`; `attach(url, socket)` and `detach(url)` as for Nostr. `nick` goes on each message as Bitchat's `n` tag. `limit` (30) is messages a minute per cell. `announce()` sends presence, for the app to call every minute or so; `here(cell)` counts the others seen there in the last five minutes. `closest(georelays(csv), cell)` from `anypath/geohash` gives the relays Bitchat uses for a cell.
 
 - `NtfyCarrier({ open, publish })`: `follow(url)` and `unfollow(url)` a topic; `reconnect(server)` after a subscription drops, asking for what came since. `open(url)` returns a socket that emits `data` and `close`; `publish(url, text)` resolves to `{ status, id }`.
+
+- `LogCarrier(store, secret, { name, positions, max, now })`: `store` is the app's Corestore and `secret` 32 bytes that each conversation's log key comes from. `follow(id, { log, devices })` starts a conversation the app calls `id`: your log to them is made, and theirs (`{ key, encryption }`, hex) followed once you have it; `devices` are the keys their devices connect with. `mine(id)` resolves to your log's keys, to hand them. `add(conn)` replicates over a connection from any carrier; `carry(key)` holds someone else's log, unread, to pass it on. `positions()` is how far each log was read, for the app to save and hand back.
 
 Both stream carriers take `timeout` (30 s) and `modes`, which is `['text', 'replicate']` by default; take one away to use a carrier for only messages or only replication.
 
