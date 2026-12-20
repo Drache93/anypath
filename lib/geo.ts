@@ -101,7 +101,9 @@ interface Someone {
 // the rest are dropped. Keys cost nothing, so `limit` is what really bounds
 // a flood; `each` keeps one key from using it all. What a relay replays
 // when we ask for a cell, sent before we asked, comes in marked `old`, held
-// to `each` for each minute it says it was sent in. `announce` sends presence to the region, province and city cells
+// to `each` for each minute it says it was sent in.
+//
+// `announce` sends presence to the region, province and city cells
 // followed; the app calls it now and then (Bitchat does every minute or so).
 //
 // Events: update, sent (Sent), message (Incoming with `to`, the cell,
