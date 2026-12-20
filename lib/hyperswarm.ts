@@ -14,7 +14,8 @@ const CAPS: Caps = {
   throughput: 1_000_000,
   range: 'internet',
   private: true,
-  proves: 'key'
+  proves: 'key',
+  data: false
 }
 
 // Peers over Hyperswarm: anyone online whose key we're connected to. It

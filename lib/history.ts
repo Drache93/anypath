@@ -356,7 +356,7 @@ export class RemoteCarrier extends EventEmitter {
       if (record.via !== this.network) return
       this.state = record.state
       // Recorded before carriers said what they prove: nothing.
-      this.caps = { ...record.caps, proves: record.caps.proves ?? null }
+      this.caps = { ...record.caps, proves: record.caps.proves ?? null, data: false }
       this._peers = { at: record.at, seen: record.peers }
       this.emit('update')
     } else if (record.ask !== null && record.ask.from === this.self) {

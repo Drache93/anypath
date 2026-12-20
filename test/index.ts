@@ -389,3 +389,30 @@ test('a carrier added later is offered and routed like the rest, and can be take
   irc.emit('update')
   t.is(updates, 3, 'and no longer once it’s gone')
 })
+
+test('data goes only over a carrier that carries it, never as an empty line', (t) => {
+  const plain = new FakeCarrier('plain')
+  const nostr = new FakeCarrier('nostr', { caps: { data: true } })
+  plain.reach.x = 'now'
+  nostr.reach.x = 'maybe'
+  const paths = new AnyPath([plain, nostr])
+  const data = { type: 'app/keys', body: '{}' }
+
+  const sent = paths.send(peer({ plain: ['x'], nostr: ['x'] }), { text: '', data })
+  t.is(sent.via, 'nostr')
+  t.alike(sent.next, [])
+  t.is(plain.sends.length, 0)
+
+  const lone = new AnyPath([new FakeCarrier('plain')])
+  t.is(lone.send(peer({ plain: ['x'] }), { text: '', data }).via, null, 'none: no carrier')
+})
+
+test('two different data messages from one sender both come through', (t) => {
+  const a = new FakeCarrier('a')
+  const paths = new AnyPath([a])
+  const got: any[] = []
+  paths.on('message', (m) => got.push(m))
+  a.emit('message', { via: 'a', from: 'x', text: '', data: { type: 't', body: '1' } })
+  a.emit('message', { via: 'a', from: 'x', text: '', data: { type: 't', body: '2' } })
+  t.is(got.length, 2)
+})

@@ -34,6 +34,8 @@ export interface Caps {
   // encrypted by a key only they hold; `server`, the server names the
   // account; null, nothing (anyone can use the name).
   proves: 'key' | 'server' | null
+  // Carries `data` for the app alongside messages, unseen by chat clients.
+  data: boolean
 }
 
 // Someone, or a channel, as each carrier addresses them: carrier name to
@@ -47,6 +49,16 @@ export interface Outgoing {
   text: string
   // Sent as `/me` does, where the carrier has it: what was done.
   action?: string
+  // For the app, not a person: sent instead of `text` by carriers whose
+  // caps say `data`, and passed over by chat clients.
+  data?: Data
+}
+
+// Something an app says to itself on another device: a type it names, and
+// a body only it reads.
+export interface Data {
+  type: string
+  body: string
 }
 
 export type SentState = 'sending' | 'sent' | 'relayed' | 'delivered' | 'failed'
@@ -76,6 +88,8 @@ export interface Incoming {
   from: string
   text: string
   action?: string
+  // Data for the app, with empty `text`: see `Outgoing.data`.
+  data?: Data
   // Where it was sent: a channel, or our own address for a direct message.
   // Carriers that can tell say so.
   to?: string

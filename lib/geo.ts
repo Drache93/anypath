@@ -25,7 +25,8 @@ const CAPS: Caps = {
   range: 'internet',
   // Anyone following the cell reads it.
   private: false,
-  proves: null
+  proves: null,
+  data: false
 }
 
 // Bitchat's kinds: a message in a cell, and a heartbeat saying you're there.

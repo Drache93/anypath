@@ -560,3 +560,40 @@ test("your other device's answer is not delivered", async (t) => {
   t.is(sent.state, 'sending', 'your laptop has it, the friend may not')
   await Promise.all([phone.close(), laptop.close()])
 })
+
+test('data for the app goes by replication, proven like a message', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const hangUp = await connect(a, b)
+  t.is(a.carrier.caps.data, true)
+
+  const arrived: Promise<Incoming> = next(b.carrier, 'message')
+  a.carrier.send(to('b'), { text: '', data: { type: 'ekho/keys', body: '{"seq":1}' } })
+  const msg = await arrived
+  t.is(msg.text, '')
+  t.alike(msg.data, { type: 'ekho/keys', body: '{"seq":1}' })
+  t.alike(msg.proof, { kind: 'key', key: (await a.carrier.mine('b')).key })
+  hangUp()
+})
+
+test('data too long for an entry fails at once', async (t) => {
+  const a = await device(t, 'a', { max: 100 })
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const sent = a.carrier.send(to('b'), { text: '', data: { type: 't', body: 'x'.repeat(101) } })
+  t.is(sent.reason, 'TOO_LONG')
+})
+
+test('data goes instead of a line, not beside one', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const hangUp = await connect(a, b)
+  const arrived: Promise<Incoming> = next(b.carrier, 'message')
+  a.carrier.send(to('b'), { text: 'hello', data: { type: 't', body: 'x' } })
+  const msg = await arrived
+  t.is(msg.text, '')
+  t.alike(msg.data, { type: 't', body: 'x' })
+  hangUp()
+})

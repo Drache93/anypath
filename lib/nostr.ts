@@ -4,8 +4,12 @@ import b4a from 'b4a'
 import * as pure from 'nostr-tools/pure'
 import * as nip17 from 'nostr-tools/nip17'
 import * as nip42 from 'nostr-tools/nip42'
+import * as nip59 from 'nostr-tools/nip59'
 import type { Event } from 'nostr-tools/pure'
 import type { Caps, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
+
+// Application data inside a seal (NIP-78), for `Outgoing.data`.
+const DATA = 30078
 
 const CAPS: Caps = {
   // Relays take far more; this keeps one message a message.
@@ -21,7 +25,8 @@ const CAPS: Caps = {
   throughput: 10000,
   range: 'internet',
   private: true,
-  proves: 'key'
+  proves: 'key',
+  data: true
 }
 
 // A frame bigger than this is refused unread: a gift wrap of the largest
@@ -188,13 +193,24 @@ export default class NostrCarrier extends EventEmitter {
     }
     const keys = peer.addresses[this.name] ?? []
     const text = out.action === undefined ? out.text : '/me ' + out.action
+    const data = out.data ?? null
 
     if (!this.live()) return fail(sent, 'NOSTR_OFFLINE')
     if (keys.length === 0) return fail(sent, 'NO_KEY')
-    if (b4a.byteLength(text) > this.caps.text) return fail(sent, 'TOO_LONG')
+    const size = data === null ? b4a.byteLength(text) : b4a.byteLength(data.type + data.body)
+    if (size > this.caps.text) return fail(sent, 'TOO_LONG')
 
     sent.address = keys[0]
-    const wrap = nip17.wrapEvent(this._secret, { publicKey: sent.address }, text)
+    // Data is sealed like a message, as application data (NIP-78), which
+    // chat clients pass over.
+    const wrap =
+      data === null
+        ? nip17.wrapEvent(this._secret, { publicKey: sent.address }, text)
+        : nip59.wrapEvent(
+            { kind: DATA, content: data.body, tags: [['d', data.type]] },
+            this._secret,
+            sent.address
+          )
     const relays = [...this._relays.values()].filter((r) => r.on)
     this._pending.set(wrap.id, { sent, left: relays.length })
     for (const relay of relays) {
@@ -302,7 +318,10 @@ export default class NostrCarrier extends EventEmitter {
     } catch {
       return
     }
-    if (rumor.kind !== 14 || rumor.pubkey === this.publicKey) return
+    if ((rumor.kind !== 14 && rumor.kind !== DATA) || rumor.pubkey === this.publicKey) return
+    // A rumor is only parsed JSON: its tags may be anything.
+    const type = rumor.kind === DATA ? typeOf(rumor.tags) : undefined
+    if (rumor.kind === DATA && type === null) return
 
     if (this._since === null || event.created_at - BACKDATE > this._since) {
       this._since = event.created_at - BACKDATE
@@ -314,7 +333,12 @@ export default class NostrCarrier extends EventEmitter {
     this._senders.set(from, this.now())
     // The seal is signed by its sender's key, checked by unwrapEvent.
     const proof = { kind: 'key' as const, key: from }
-    this.emit('message', { via: this.name, from, text: rumor.content, proof })
+    if (type !== undefined && type !== null) {
+      const data = { type, body: rumor.content }
+      this.emit('message', { via: this.name, from, text: '', data, proof })
+    } else {
+      this.emit('message', { via: this.name, from, text: rumor.content, proof })
+    }
     this.emit('update')
   }
 
@@ -358,4 +382,11 @@ function fail(sent: Sent, reason: string): Sent {
   sent.state = 'failed'
   sent.reason = reason
   return sent
+}
+
+// The `d` tag of application data: its type, or null when it has none.
+function typeOf(tags: unknown): string | null {
+  if (!Array.isArray(tags)) return null
+  const tag = tags.find((t) => Array.isArray(t) && t[0] === 'd')
+  return typeof tag?.[1] === 'string' && tag[1] !== '' ? tag[1] : null
 }
