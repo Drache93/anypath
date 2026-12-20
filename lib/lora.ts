@@ -29,7 +29,10 @@ const CAPS: Caps = {
   // LongFast moves about 1 kbit/s, shared by every radio in range.
   throughput: 100,
   range: 'radio',
-  private: false
+  private: false,
+  // A direct message encrypted to this radio proves its sender, but the
+  // radio doesn't say which were yet; channel messages prove nothing.
+  proves: null
 }
 
 interface Signal {

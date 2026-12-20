@@ -91,6 +91,19 @@ test('a device that was away reads the other’s core from where it stopped', as
   t.is(later.read, pi.history.length)
 })
 
+test('what proved a message travels with it from the other device', async (t) => {
+  const { pi, phonePaths, piRecorder } = pair()
+  pi.irc.welcome()
+  const got: any[] = []
+  phonePaths.on('message', (m) => got.push(m))
+
+  pi.irc.emit('message', { from: 'ana', to: 'kai', text: 'hi', direct: true, account: 'ana' })
+  await piRecorder.flushed()
+  await settle()
+
+  t.alike(got[0].proof, { kind: 'server', key: 'ana' })
+})
+
 test('the remote carrier is the other device’s: state, caps and who it sees', async (t) => {
   const { pi, phone, phoneRemote, phonePaths, piRecorder } = pair()
   t.is(phoneRemote.state, 'off')

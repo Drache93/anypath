@@ -44,6 +44,11 @@ test('off with no relay, connecting until a relay serves us, then on', async (t)
   t.is(carrier.live(), true)
 })
 
+test('caps: proves the sender by their key', (t) => {
+  const carrier = new NostrCarrier(keys().secret)
+  t.is(carrier.caps.proves, 'key')
+})
+
 test('caps: private, direct, internet, no replication', (t) => {
   const carrier = new NostrCarrier(keys().secret)
   t.is(carrier.caps.private, true)
@@ -159,7 +164,14 @@ test('a message to us comes in, from its sender', async (t) => {
   relay.inject(nip17.wrapEvent(ana.secret, { publicKey: me.pub }, 'meet at the hut'))
   await settle()
 
-  t.alike(got, [{ via: 'nostr', from: ana.pub, text: 'meet at the hut' }])
+  t.alike(got, [
+    {
+      via: 'nostr',
+      from: ana.pub,
+      text: 'meet at the hut',
+      proof: { kind: 'key', key: ana.pub }
+    }
+  ])
 })
 
 test('the same wrap from two relays comes in once', async (t) => {

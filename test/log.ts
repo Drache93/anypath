@@ -76,6 +76,11 @@ test('a message goes into your log and arrives by replication, delivered', async
   t.is(msg.from, 'a', 'from the conversation as they call it')
   t.is(msg.text, 'on the bus?')
   t.is(msg.via, 'p2p')
+  t.alike(
+    msg.proof,
+    { kind: 'key', key: (await a.carrier.mine('b')).key },
+    'proven by the log only their device writes'
+  )
   t.is((await delivered).id, sent.id)
   hangUp()
 })

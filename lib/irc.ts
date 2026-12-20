@@ -1,5 +1,6 @@
 import EventEmitter from 'bare-events'
 import type {
+  Incoming,
   Caps,
   CarrierState,
   Irc,
@@ -25,7 +26,8 @@ const CAPS: Caps = {
   // Online it's fast; onto the mesh, one line per 10 s.
   throughput: 1000,
   range: 'internet',
-  private: false
+  private: false,
+  proves: 'server'
 }
 
 interface Nick {
@@ -98,13 +100,16 @@ export default class IrcCarrier extends EventEmitter {
       message: (m: IrcMessage) => {
         this._nick(m.from).spoke = this.now()
         this.emit('update')
-        this.emit('message', {
+        const msg: Incoming = {
           via: this.name,
           from: m.from,
           text: m.text,
           to: m.to,
           direct: m.direct
-        })
+        }
+        // A nick alone proves nothing: only the server naming the account.
+        if (m.account !== undefined) msg.proof = { kind: 'server', key: m.account }
+        this.emit('message', msg)
       },
       close: () => this.detach()
     }

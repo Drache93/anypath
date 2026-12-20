@@ -20,7 +20,8 @@ const CAPS: Caps = {
   receipts: null,
   throughput: 10000,
   range: 'internet',
-  private: true
+  private: true,
+  proves: 'key'
 }
 
 // A frame bigger than this is refused unread: a gift wrap of the largest
@@ -311,7 +312,9 @@ export default class NostrCarrier extends EventEmitter {
     if (!this.known(from) && !this._stranger()) return
 
     this._senders.set(from, this.now())
-    this.emit('message', { via: this.name, from, text: rumor.content })
+    // The seal is signed by its sender's key, checked by unwrapEvent.
+    const proof = { kind: 'key' as const, key: from }
+    this.emit('message', { via: this.name, from, text: rumor.content, proof })
     this.emit('update')
   }
 
