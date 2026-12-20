@@ -79,6 +79,8 @@ export class Recorder extends EventEmitter {
   _asks: WeakMap<Sent, { from: string; id: number }>
   _tail: Promise<unknown>
   _carriers: Map<string, string>
+  // Each carrier's state as last written, so a change of it isn't held back.
+  _states: Map<string, string>
   _timer: ReturnType<typeof setTimeout> | null
   _closed: boolean
   _off: (() => void)[]
@@ -99,6 +101,7 @@ export class Recorder extends EventEmitter {
     this._asks = new WeakMap()
     this._tail = Promise.resolve()
     this._carriers = new Map()
+    this._states = new Map()
     this._timer = null
     this._at = -Infinity
     this._closed = false
@@ -204,8 +207,18 @@ export class Recorder extends EventEmitter {
   }
 
   // Carriers changed: written now, or once `every` has passed since the
-  // last, and only those that differ from what was written.
+  // last, and only those that differ from what was written. A carrier going
+  // up or down is written at once: the other devices route by it. Only who
+  // a carrier sees, which a busy channel changes all the time, waits.
   _update(): void {
+    const moved = this.paths.carriers.some(
+      (c) => !(c instanceof RemoteCarrier) && this._states.get(c.name) !== c.state
+    )
+    if (moved) {
+      if (this._timer !== null) clearTimeout(this._timer)
+      this._timer = null
+      return this._carrierRecords()
+    }
     if (this._timer !== null) return
     const wait = this._at + this.every - this.now()
     if (wait <= 0) return this._carrierRecords()
@@ -227,6 +240,7 @@ export class Recorder extends EventEmitter {
       const json = JSON.stringify(record)
       if (this._carriers.get(carrier.name) === json) continue
       this._carriers.set(carrier.name, json)
+      this._states.set(carrier.name, carrier.state)
       this._append({ type: 'carrier', at: this._at, via: carrier.name, ...record })
     }
   }
