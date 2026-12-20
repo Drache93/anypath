@@ -294,3 +294,46 @@ test('a closed recorder writes nothing more and does no more asks', async (t) =>
   t.is(pi.history.length, length, 'nothing written')
   t.alike(pi.irc.lines, [], 'nothing sent')
 })
+
+test('restarted after the other device last said its carrier was on, it still knows', async (t) => {
+  const { c, pi, phoneRemote, piRecorder } = pair()
+  pi.irc.welcome()
+  await piRecorder.flushed()
+  c.tick(60_000)
+  pi.irc.emit('message', { from: 'ana', to: '#mesh', text: 'one', direct: false })
+  await piRecorder.flushed()
+  await settle()
+  t.is(phoneRemote.state, 'on')
+
+  // The phone restarts, picking up from where it read to: past the record
+  // that said the pi's IRC was on.
+  const restarted = new RemoteCarrier('irc via pi', 'irc', pi.history, new FakeLog<Ask>(), {
+    self: 'phone',
+    caps: phoneRemote.caps,
+    start: phoneRemote.read
+  })
+  const got: unknown[] = []
+  restarted.on('message', (m) => got.push(m))
+  await restarted.update()
+
+  t.is(restarted.state, 'on', 'its state comes from the last record before `start`')
+  t.ok(restarted.live())
+  t.is(got.length, 0, 'and nothing already read is said again')
+})
+
+test('with nothing recorded yet, the other device’s carrier is off', async (t) => {
+  const restarted = new RemoteCarrier(
+    'irc via pi',
+    'irc',
+    new FakeLog<Record>(),
+    new FakeLog<Ask>(),
+    {
+      self: 'phone',
+      caps: device('pi', clock()).carrier.caps,
+      start: 0
+    }
+  )
+  await restarted.update()
+  t.is(restarted.state, 'off')
+  t.absent(restarted.live())
+})
