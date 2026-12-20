@@ -369,3 +369,81 @@ test('restarted, it takes the newest state before `start`', async (t) => {
   t.is(restarted.state, pi.carrier.state)
   t.not(restarted.state, 'on', 'on, then off: off')
 })
+
+test('a question for the other device’s carrier is answered through its core', async (t) => {
+  const { pi, phoneRemote, piRecorder } = pair()
+  pi.irc.welcome()
+  await piRecorder.flushed()
+  await phoneRemote.update()
+
+  const answer = phoneRemote.query('whois', 'ana')
+  await phoneRemote.flushed()
+  await settle()
+  t.alike(pi.irc.lines, ['WHOIS ana'], 'asked by the device holding the carrier')
+  pi.irc.emit('whois', 'ana', { nick: 'ana', host: 'x.irc' })
+  await piRecorder.flushed()
+  await settle()
+  t.alike(await answer, { ok: true, value: { nick: 'ana', host: 'x.irc' } })
+})
+
+test('a question with no carrier to ask is answered as such', async (t) => {
+  const { pi, phone, piRecorder } = pair()
+  pi.irc.welcome()
+  await phone.outbox.append({
+    from: 'phone',
+    id: 1,
+    via: 'lora',
+    query: 'whois',
+    arg: 'ana'
+  } as any)
+  await settle()
+  await piRecorder.flushed()
+  const answers = (await records(pi.history)).filter((r) => r.type === 'answer') as any[]
+  t.alike(
+    answers.map((r) => [r.ask, r.answer]),
+    [
+      [
+        { from: 'phone', id: 1 },
+        { ok: false, reason: 'NO_CARRIER' }
+      ]
+    ]
+  )
+})
+
+test('a question for a device that can’t be reached isn’t asked', async (t) => {
+  const { phone, phoneRemote } = pair()
+  t.alike(await phoneRemote.query('whois', 'ana'), { ok: false, reason: 'OFFLINE' })
+  t.is(phone.outbox.length, 0)
+})
+
+test('a question never answered times out', async (t) => {
+  const c = clock()
+  const history = new FakeLog<Record>()
+  const outbox = new FakeLog<Ask>()
+  const remote = new RemoteCarrier('irc via pi', 'irc', history, outbox, {
+    self: 'phone',
+    caps: new IrcCarrier().caps,
+    now: c.now,
+    timeout: 20
+  })
+  await history.append({
+    type: 'carrier',
+    at: 1000,
+    via: 'irc',
+    state: 'on',
+    caps: remote.caps,
+    peers: []
+  })
+  await remote.update()
+  t.alike(await remote.query('whois', 'ana'), { ok: false, reason: 'TIMEOUT' })
+})
+
+test('a record of a kind it doesn’t know is passed over', async (t) => {
+  const { pi, phoneRemote, piRecorder } = pair()
+  pi.irc.welcome()
+  await piRecorder.flushed()
+  await pi.history.append({ type: 'later', at: 1 } as any)
+  await phoneRemote.update()
+  t.is(phoneRemote.state, 'on')
+  t.is(phoneRemote.read, pi.history.length)
+})

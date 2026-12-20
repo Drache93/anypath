@@ -1,5 +1,6 @@
 import EventEmitter from 'bare-events'
 import type {
+  Answer,
   Incoming,
   Caps,
   CarrierState,
@@ -48,17 +49,20 @@ export default class IrcCarrier extends EventEmitter {
   name: string
   caps: Caps
   now: () => number
+  // How long to wait for the server to answer a query.
+  timeout: number
   irc: Irc | null
 
   _nicks: Map<string, Nick>
   _unirc: (() => void) | null
 
-  constructor(opts: { name?: string; now?: () => number } = {}) {
+  constructor(opts: { name?: string; now?: () => number; timeout?: number } = {}) {
     super()
 
     this.name = opts.name ?? 'irc'
     this.caps = CAPS
     this.now = opts.now ?? Date.now
+    this.timeout = opts.timeout ?? 15_000
     this.irc = null
 
     this._nicks = new Map()
@@ -164,6 +168,30 @@ export default class IrcCarrier extends EventEmitter {
     else this.irc!.privmsg(sent.address, out.text)
     sent.state = 'sent'
     return sent
+  }
+
+  // `whois` a nick: what the server says of them, null if there's no such
+  // nick.
+  query(name: string, arg: string): Promise<Answer> {
+    if (name !== 'whois') return Promise.resolve({ ok: false, reason: 'UNKNOWN_QUERY' })
+    if (!this.live()) return Promise.resolve({ ok: false, reason: 'IRC_OFFLINE' })
+    const irc = this.irc!
+    if (irc.whois === undefined) return Promise.resolve({ ok: false, reason: 'UNKNOWN_QUERY' })
+    const wanted = arg.toLowerCase()
+    return new Promise((resolve) => {
+      const done = (answer: Answer) => {
+        clearTimeout(timer)
+        irc.off('whois', got)
+        resolve(answer)
+      }
+      const got = (...args: unknown[]) => {
+        const [nick, info] = args as [string, unknown]
+        if (nick.toLowerCase() === wanted) done({ ok: true, value: info })
+      }
+      const timer = setTimeout(() => done({ ok: false, reason: 'TIMEOUT' }), this.timeout)
+      irc.on('whois', got)
+      irc.whois!(arg)
+    })
   }
 
   // Everyone in our channels, and anyone who spoke to us since.
