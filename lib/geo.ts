@@ -51,8 +51,10 @@ interface Relay {
   on: boolean
   authId: string | null
   waiting: Set<string>
-  // Between asking for the cells and the relay saying it's caught up: what
-  // comes in then is from before, replayed.
+  // The subscription asked for last, and when: an event sent before then,
+  // arriving before the relay says it's caught up, is replayed.
+  sub: string
+  asked: number
   replaying: boolean
   off: () => void
 }
@@ -95,10 +97,11 @@ interface Someone {
 // listens on the relays nearest a cell (`closest` in `./geohash.ts`); attach
 // those to meet its users.
 //
-// Coming in, each sender gets `each` messages a minute and each cell
-// `limit`; the rest are dropped. What a relay replays from the last hour
-// when we follow a cell comes in marked `old`, and isn't held to a
-// sender's limit, since it was said over an hour. `announce` sends presence to the region, province and city cells
+// Coming in, each key gets `each` messages a minute and each cell `limit`;
+// the rest are dropped. Keys cost nothing, so `limit` is what really bounds
+// a flood; `each` keeps one key from using it all. What a relay replays
+// when we ask for a cell, sent before we asked, comes in marked `old`, held
+// to `each` for each minute it says it was sent in. `announce` sends presence to the region, province and city cells
 // followed; the app calls it now and then (Bitchat does every minute or so).
 //
 // Events: update, sent (Sent), message (Incoming with `to`, the cell,
@@ -125,7 +128,7 @@ export default class GeoCarrier extends EventEmitter {
   _seen: Map<string, Someone>
   _counts: Map<string, number[]>
   _senders: Map<string, number[]>
-  _subId: string
+  _subs: number
   _nextId: number
 
   constructor(
@@ -160,7 +163,7 @@ export default class GeoCarrier extends EventEmitter {
     this._seen = new Map()
     this._counts = new Map()
     this._senders = new Map()
-    this._subId = 'geo'
+    this._subs = 0
     this._nextId = 1
   }
 
@@ -185,6 +188,7 @@ export default class GeoCarrier extends EventEmitter {
   unfollow(cell: string): void {
     cell = cell.toLowerCase()
     if (!this._cells.delete(cell)) return
+    this._counts.delete(cell)
     if (!this._watched.has(cell)) this._activity.delete(cell)
     for (const relay of this._relays.values()) this._subscribe(relay)
   }
@@ -232,6 +236,8 @@ export default class GeoCarrier extends EventEmitter {
       on: false,
       authId: null,
       waiting: new Set(),
+      sub: '',
+      asked: 0,
       replaying: false,
       off: () => {}
     }
@@ -351,17 +357,18 @@ export default class GeoCarrier extends EventEmitter {
 
   _subscribe(relay: Relay): void {
     const cells = new Set([...this._cells, ...this._watched])
-    if (cells.size === 0) {
-      relay.socket.write(JSON.stringify(['CLOSE', this._subId]))
-      return
-    }
-    const filter = {
-      kinds: [MESSAGE, PRESENCE],
-      '#g': [...cells],
-      since: Math.floor(this.now() / 1000) - LOOKBACK
-    }
+    // A new id each time, so an answer to an earlier ask can't be taken for
+    // one to this.
+    if (relay.sub !== '') relay.socket.write(JSON.stringify(['CLOSE', relay.sub]))
+    relay.sub = ''
+    relay.replaying = false
+    if (cells.size === 0) return
+
+    relay.sub = 'geo-' + ++this._subs
+    relay.asked = Math.floor(this.now() / 1000)
     relay.replaying = true
-    relay.socket.write(JSON.stringify(['REQ', this._subId, filter]))
+    const filter = { kinds: [MESSAGE, PRESENCE], '#g': [...cells], since: relay.asked - LOOKBACK }
+    relay.socket.write(JSON.stringify(['REQ', relay.sub, filter]))
   }
 
   _ondata(relay: Relay, data: string | Uint8Array): void {
@@ -379,8 +386,9 @@ export default class GeoCarrier extends EventEmitter {
     const [type, a, b, c] = frame
     if (type === 'AUTH' && typeof a === 'string') this._answerAuth(relay, a)
     else if (type === 'OK' && typeof a === 'string') this._ok(relay, a, b === true, String(c ?? ''))
-    else if (type === 'EOSE' && a === this._subId) this._served(relay)
-    else if (type === 'EVENT' && a === this._subId) this._event(b, relay.replaying)
+    else if (type === 'EOSE' && a === relay.sub) this._served(relay)
+    else if (type === 'CLOSED' && a === relay.sub) relay.replaying = false
+    else if (type === 'EVENT' && a === relay.sub) this._event(relay, b)
   }
 
   _answerAuth(relay: Relay, challenge: string): void {
@@ -424,7 +432,7 @@ export default class GeoCarrier extends EventEmitter {
     this.emit('update')
   }
 
-  _event(event: unknown, old: boolean): void {
+  _event(relay: Relay, event: unknown): void {
     if (!isEvent(event)) return
     if (event.kind !== MESSAGE && event.kind !== PRESENCE) return
     if (this._ids.has(event.id) || this._mine.has(event.pubkey)) return
@@ -433,6 +441,9 @@ export default class GeoCarrier extends EventEmitter {
     const followed = this._cells.has(cell)
     if (!followed && !this._watched.has(cell)) return
     if (!pure.verifyEvent(event)) return
+    // Older than we asked for: the relay ignored the filter.
+    if (event.created_at < relay.asked - LOOKBACK) return
+    const old = relay.replaying && event.created_at < relay.asked
     this._remember(event.id)
     this._count(cell, event)
 
@@ -449,7 +460,8 @@ export default class GeoCarrier extends EventEmitter {
       at: this.now()
     })
 
-    if (event.kind === MESSAGE && this._allowed(cell, event.pubkey, old)) {
+    const sender = old ? event.pubkey + '@' + Math.floor(event.created_at / 60) : event.pubkey
+    if (event.kind === MESSAGE && this._allowed(cell, sender)) {
       const incoming: Record<string, unknown> = {
         via: this.name,
         from: event.pubkey,
@@ -489,21 +501,20 @@ export default class GeoCarrier extends EventEmitter {
     if (activity.messages.length > KEEP) activity.messages.shift()
   }
 
-  // Whether a message fits this minute's allowance for its cell and, unless
-  // it's replayed, its sender. Counted only once it fits both.
-  _allowed(cell: string, sender: string, old: boolean): boolean {
+  // Whether a message fits this minute's allowance for its cell and its
+  // sender (a key, or for a replay a key and the minute it says). Counted
+  // only once it fits both.
+  _allowed(cell: string, sender: string): boolean {
     const now = this.now()
     const inCell = recent(this._counts, cell, now)
     if (inCell.length >= this.limit) return false
-    if (!old) {
-      const bySender = recent(this._senders, sender, now)
-      if (bySender.length >= this.each) return false
-      bySender.push(now)
-      // Each sender moves to the end when counted, so the first is the one
-      // quiet longest.
-      if (this._senders.size > REMEMBER) this._senders.delete(this._senders.keys().next().value!)
-    }
+    const bySender = recent(this._senders, sender, now)
+    if (bySender.length >= this.each) return false
+    bySender.push(now)
     inCell.push(now)
+    // Each sender moves to the end when counted, so the first is the one
+    // quiet longest.
+    if (this._senders.size > REMEMBER) this._senders.delete(this._senders.keys().next().value!)
     return true
   }
 
