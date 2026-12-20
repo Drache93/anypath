@@ -8,45 +8,71 @@ import type { Caps, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './ty
 // store and hands it over; the carrier never makes one.
 export interface Store {
   get(opts: { name?: string; key?: Uint8Array; encryption?: { key: Uint8Array } }): Core
-  replicate(stream: unknown): unknown
 }
 
 export interface Core extends EventEmitter {
   readonly key: Uint8Array | null
   readonly length: number
+  readonly byteLength: number
   ready(): Promise<void>
-  append(block: Uint8Array): Promise<unknown>
-  get(index: number): Promise<Uint8Array>
+  append(block: Uint8Array): Promise<{ length: number }>
+  get(index: number, opts?: { timeout?: number }): Promise<Uint8Array>
   download(range?: { start: number; end: number }): unknown
+  replicate(stream: unknown): unknown
+  purge(): Promise<void>
   close(): Promise<void>
 }
 
-// A log, as the other end needs it to follow: its key and the key its
-// blocks are encrypted with, hex.
+// A log, as the others need it to follow: its key and the key its blocks
+// are encrypted with, hex.
 export interface LogKeys {
   key: string
   encryption: string
 }
 
 // A conversation: the logs the others in it write, one per device, as you
-// learn of them, and the keys their devices connect with, hex.
+// learn of them, and the keys their devices connect with, hex. `own` are
+// your other devices in it: they carry it too, but one of them having a
+// message isn't it delivered.
 export interface Follow {
   logs: LogKeys[]
   devices: string[]
+  own?: string[]
+}
+
+// What the app saves between runs and hands back, as `toJSON()` gives it.
+export interface LogState {
+  // How far each log was read, by its key.
+  positions: Record<string, number>
+  // How long your own log in each conversation is: a store that comes back
+  // shorter was rolled back, and writing to it would fork the log.
+  written: Record<string, number>
+  // How many of your own entries the others have said they read.
+  answered: Record<string, number>
+  // Messages not yet delivered, by conversation: their index in your log,
+  // and their id.
+  sent: Record<string, [number, number][]>
 }
 
 export interface LogOptions {
   name?: string
-  // How far each log was read last run, by its key: what `positions()`
-  // returned. Nothing read before that comes again.
-  positions?: Record<string, number>
+  state?: LogState
   // The longest text, in bytes.
   max?: number
+  // The most entries and bytes followed in one log: past either, it's
+  // read no further.
+  maxEntries?: number
+  maxBytes?: number
+  // How long a read waits for a block, in ms.
+  timeout?: number
+  // How long after reading an answer waits, in ms, so one answer covers
+  // everything read meanwhile. A message written meanwhile carries it.
+  answer?: number
   now?: () => number
 }
 
-// A message, or with no text only an answer: `seen` is how many entries of
-// each other log in the conversation the writer had read.
+// A message, or with no text only an answer: `seen` is how far the writer
+// had read each other log that moved since its last answer.
 interface Entry {
   at: number
   text: string
@@ -59,14 +85,29 @@ interface Read {
   length: number
 }
 
+interface Reader {
+  core: Core
+  key: string
+  running: boolean
+  again: boolean
+}
+
 interface Conversation {
   mine: Core
   // The others' logs, by key.
-  theirs: Map<string, Core>
+  theirs: Map<string, Reader>
   devices: Set<string>
+  own: Set<string>
   ready: Promise<void>
-  // How many of your own entries one of the others has said they read.
-  seen: number
+  // Appends, one after another, so each knows its index.
+  tail: Promise<unknown>
+  // How far each of their logs had been read at your last answer.
+  told: Map<string, number>
+  timer: ReturnType<typeof setTimeout> | null
+}
+
+interface Connection extends EventEmitter {
+  remotePublicKey: Uint8Array
 }
 
 // The replicating peer a block was uploaded to.
@@ -74,14 +115,10 @@ interface Uploaded {
   remotePublicKey?: Uint8Array
 }
 
-interface Connection extends EventEmitter {
-  remotePublicKey: Uint8Array
-}
-
 const MAX = 4096
 
-// The most logs an answer names: devices in one conversation.
-const LOGS = 64
+// The most logs in one conversation: devices of everyone in it.
+export const LOGS = 64
 
 // Room in a block for its time, the lengths, an action's name and an
 // answer naming every log.
@@ -89,28 +126,37 @@ const OVERHEAD = 128 + LOGS * 40
 
 // A conversation is a set of logs, one written by each device in it: two
 // people, someone's several devices, or a room of many. Every device in it
-// follows all of them, and every connection the app hands over replicates
-// them, Bluetooth or the internet. So any two devices of the conversation
-// that meet bring each other up to date with all it has seen, and messages
-// spread through it with nobody outside needed. A message is an entry in
-// your log; each device answers what it read with an entry in its own. It's
-// `relayed` once another device has it, and `delivered` once a device of
-// the others' has it, or an answer says so, however it got there.
+// follows all of them, and every connection to one of its devices
+// replicates them, Bluetooth or the internet, and nothing else. So any two
+// devices of the conversation that meet bring each other up to date with
+// all it has seen, and messages spread through it with nobody outside
+// needed. A message is an entry in your log; each device answers what it
+// read with an entry in its own. It's `relayed` once another device has it,
+// and `delivered` once a device of the others' has it, or an answer says
+// so, however it got there.
 //
 // A peer's address here is the conversation's id, the app's own. Events:
-// update, sent (Sent), message (Incoming).
+// update, sent (Sent), message (Incoming, with `id`: the log and index,
+// the same every time it's read), full (conversation id, log key) when a
+// log passes its caps.
 export default class LogCarrier extends EventEmitter {
   name: string
   caps: Caps
   store: Store
   max: number
+  maxEntries: number
+  maxBytes: number
+  timeout: number
+  answer: number
   now: () => number
+  closed: boolean
 
   _secret: Uint8Array
   _conversations: Map<string, Conversation>
-  _connections: Map<string, number>
-  _positions: Record<string, number>
-  // Sent messages by conversation and index in its log.
+  // Connections by the key of the device at the other end.
+  _connections: Map<string, Set<Connection>>
+  _state: LogState
+  // Sent messages by conversation and index in your log.
   _pending: Map<string, Sent>
 
   constructor(store: Store, secret: Uint8Array, opts: LogOptions = {}) {
@@ -118,7 +164,12 @@ export default class LogCarrier extends EventEmitter {
     this.name = opts.name ?? 'log'
     this.store = store
     this.max = opts.max ?? MAX
+    this.maxEntries = opts.maxEntries ?? 100_000
+    this.maxBytes = opts.maxBytes ?? 64 * 1024 * 1024
+    this.timeout = opts.timeout ?? 10_000
+    this.answer = opts.answer ?? 3_000
     this.now = opts.now ?? Date.now
+    this.closed = false
     this.caps = {
       text: this.max,
       direct: true,
@@ -136,12 +187,18 @@ export default class LogCarrier extends EventEmitter {
     this._secret = secret
     this._conversations = new Map()
     this._connections = new Map()
-    this._positions = { ...opts.positions }
+    const state = opts.state
+    this._state = {
+      positions: { ...state?.positions },
+      written: { ...state?.written },
+      answered: { ...state?.answered },
+      sent: { ...state?.sent }
+    }
     this._pending = new Map()
   }
 
   get state(): CarrierState {
-    return 'on'
+    return this.closed ? 'off' : 'on'
   }
 
   live(): boolean {
@@ -149,48 +206,83 @@ export default class LogCarrier extends EventEmitter {
   }
 
   // Start a conversation, or update it: your log in it is made if it's
-  // new, and each of the others' is followed from when you learn of it.
+  // new, and each of the others' logs is followed from when you learn of
+  // it. More than `LOGS` logs is refused.
   follow(id: string, follow: Follow): void {
     const known = this._conversations.get(id)
+    const theirs = known?.theirs ?? new Map<string, Reader>()
+    const fresh = follow.logs.filter((log) => !theirs.has(log.key))
+    if (theirs.size + fresh.length + 1 > LOGS) throw new Error('TOO_MANY_LOGS')
+
     const mine =
-      known?.mine ??
-      this.store.get({ name: 'anypath/log/' + id, encryption: { key: this._key(id) } })
-    const theirs = known?.theirs ?? new Map<string, Core>()
-    for (const log of follow.logs) {
-      if (!theirs.has(log.key)) theirs.set(log.key, this._open(id, log))
-    }
-    const conversation: Conversation = {
+      known?.mine ?? this.store.get({ name: name(id), encryption: { key: this._key(id) } })
+    for (const log of fresh) theirs.set(log.key, this._open(id, log))
+    const conversation: Conversation = known ?? {
       mine,
       theirs,
-      devices: new Set(follow.devices),
-      ready: Promise.all([mine.ready(), ...[...theirs.values()].map((core) => core.ready())]).then(
-        noop
-      ),
-      seen: known?.seen ?? 0
+      devices: new Set(),
+      own: new Set(),
+      ready: Promise.resolve(),
+      tail: Promise.resolve(),
+      told: new Map(),
+      timer: null
     }
-    if (known === undefined) {
-      mine.on('upload', (index, _, peer) => this._onupload(id, index as number, peer as Uploaded))
-    }
+    conversation.devices = new Set(follow.devices)
+    conversation.own = new Set(follow.own)
+    conversation.ready = Promise.all([
+      mine.ready(),
+      ...[...theirs.values()].map((reader) => reader.core.ready())
+    ]).then(noop)
     // Waited on by whatever needs it; a store closed meanwhile is no error
     // of the carrier's.
     conversation.ready.catch(noop)
-    this._conversations.set(id, conversation)
+
+    if (known === undefined) {
+      this._conversations.set(id, conversation)
+      mine.on('upload', (index, _, peer) => this._onupload(id, index as number, peer as Uploaded))
+      mine
+        .ready()
+        .then(() => this._resume(id))
+        .catch(noop)
+    }
+    // Their devices already connected get the new logs too.
+    for (const device of [...conversation.devices, ...conversation.own]) {
+      for (const conn of this._connections.get(device) ?? []) this._replicate(conversation, conn)
+    }
     this.emit('update')
   }
 
-  unfollow(id: string): void {
+  // End a conversation: its logs stop replicating, and with `purge` they
+  // and how far they were read are deleted too.
+  unfollow(id: string, opts: { purge?: boolean } = {}): Promise<void> {
     const conversation = this._conversations.get(id)
-    if (conversation === undefined) return
+    if (conversation === undefined) {
+      return opts.purge ? this._purge(id, []) : Promise.resolve()
+    }
     this._conversations.delete(id)
-    conversation.mine.close().catch(noop)
-    for (const core of conversation.theirs.values()) core.close().catch(noop)
+    if (conversation.timer !== null) clearTimeout(conversation.timer)
+    const cores = [conversation.mine, ...[...conversation.theirs.values()].map((r) => r.core)]
+    for (const key of conversation.theirs.keys()) delete this._state.positions[key]
+    delete this._state.answered[id]
+    delete this._state.sent[id]
     this.emit('update')
+    if (!opts.purge) return Promise.all(cores.map((core) => core.close().catch(noop))).then(noop)
+    return this._purge(id, cores)
   }
 
-  // Your log to them, for them to follow: once it's ready.
+  // Delete every conversation this device wrote to that isn't in `keep`,
+  // such as one started for a meeting that never finished.
+  async prune(keep: string[]): Promise<void> {
+    const gone = Object.keys(this._state.written).filter((id) => !keep.includes(id))
+    await Promise.all(gone.map((id) => this.unfollow(id, { purge: true })))
+  }
+
+  // Your log in a conversation, for the others to follow: once it's ready.
+  // It counts as written to from now, so `prune` can find it.
   async mine(id: string): Promise<LogKeys> {
     const conversation = this._conversations.get(id)!
     await conversation.ready
+    this._state.written[id] ??= conversation.mine.length
     return {
       key: b4a.toString(conversation.mine.key!, 'hex'),
       encryption: b4a.toString(this._key(id), 'hex')
@@ -202,16 +294,24 @@ export default class LogCarrier extends EventEmitter {
     await Promise.all([...this._conversations.values()].map((conversation) => conversation.ready))
   }
 
-  // A connection from any carrier that replicates: the store goes over it,
-  // so every log either side has open moves both ways.
-  add(conn: Connection): void {
-    const key = b4a.toString(conn.remotePublicKey, 'hex')
-    this._connections.set(key, (this._connections.get(key) ?? 0) + 1)
-    this.store.replicate(conn)
+  // A connection from any carrier that replicates, to the device with
+  // `key` (the connection's own key unless the app proved another): only
+  // the logs of conversations that device is in go over it.
+  add(conn: Connection, key: Uint8Array = conn.remotePublicKey): void {
+    const device = b4a.toString(key, 'hex')
+    const conns = this._connections.get(device) ?? new Set()
+    conns.add(conn)
+    this._connections.set(device, conns)
+    for (const conversation of this._conversations.values()) {
+      if (conversation.devices.has(device) || conversation.own.has(device)) {
+        this._replicate(conversation, conn)
+      }
+    }
     conn.on('close', () => {
-      const left = this._connections.get(key)! - 1
-      if (left === 0) this._connections.delete(key)
-      else this._connections.set(key, left)
+      conns.delete(conn)
+      if (conns.size === 0 && this._connections.get(device) === conns) {
+        this._connections.delete(device)
+      }
       this.emit('update')
     })
     this.emit('update')
@@ -229,15 +329,7 @@ export default class LogCarrier extends EventEmitter {
   }
 
   send(peer: Peer, out: Outgoing): Sent {
-    const sent: Sent = {
-      id: 0,
-      via: this.name,
-      state: 'sending',
-      reason: null,
-      address: null,
-      as: 'native',
-      next: []
-    }
+    const sent = newSent(this.name)
 
     if (b4a.byteLength(out.text) > this.max) {
       sent.state = 'failed'
@@ -270,95 +362,197 @@ export default class LogCarrier extends EventEmitter {
     }))
   }
 
-  // How far each log has been read, by its key: for the app to save and
-  // hand back as `positions`.
-  positions(): Record<string, number> {
-    return { ...this._positions }
+  // For the app to save and hand back as `state`.
+  toJSON(): LogState {
+    return {
+      positions: { ...this._state.positions },
+      written: { ...this._state.written },
+      answered: { ...this._state.answered },
+      sent: { ...this._state.sent }
+    }
   }
 
-  // Appended in order: the entry's index is the log's length once the ones
-  // before it are in.
+  // Stop reading and close every log, before the app closes the store.
+  async close(): Promise<void> {
+    this.closed = true
+    const closing: Promise<unknown>[] = []
+    for (const conversation of this._conversations.values()) {
+      if (conversation.timer !== null) clearTimeout(conversation.timer)
+      closing.push(conversation.tail.catch(noop).then(() => conversation.mine.close().catch(noop)))
+      for (const reader of conversation.theirs.values()) {
+        closing.push(reader.core.close().catch(noop))
+      }
+    }
+    this._conversations.clear()
+    await Promise.all(closing)
+  }
+
+  _replicate(conversation: Conversation, conn: Connection): void {
+    conversation.mine.replicate(conn)
+    for (const reader of conversation.theirs.values()) reader.core.replicate(conn)
+  }
+
+  // Appended in turn: each entry's index is what the append says, and an
+  // answer goes with it.
   _write(id: string, entry: { text: string; action: string }, sent: Sent | null): void {
     const conversation = this._conversations.get(id)!
-    const { mine, ready, theirs } = conversation
-    ready
-      .then(() => {
-        const seen = [...theirs.values()].map((core) => ({
-          key: core.key!,
-          length: this._positions[hex(core)] ?? 0
-        }))
-        if (sent !== null) this._pending.set(id + ':' + mine.length, sent)
-        return mine.append(c.encode(ENTRY, { at: this.now(), seen, ...entry }))
-      })
-      .catch((err: Error) => {
-        if (sent === null) return
-        sent.state = 'failed'
-        sent.reason = err.message
-        this.emit('sent', sent)
-      })
+    if (sent !== null && conversation.timer !== null) {
+      clearTimeout(conversation.timer)
+      conversation.timer = null
+    }
+    const write = async () => {
+      await conversation.ready
+      const { mine } = conversation
+      if ((this._state.written[id] ?? 0) > mine.length) throw new Error('STALE_LOG')
+      const seen = this._seen(conversation)
+      const block = c.encode(ENTRY, { at: this.now(), seen, ...entry })
+      const { length } = await mine.append(block)
+      this._state.written[id] = length
+      for (const read of seen) conversation.told.set(b4a.toString(read.key, 'hex'), read.length)
+      if (sent === null) return
+      this._pending.set(id + ':' + (length - 1), sent)
+      this._state.sent[id] = [...(this._state.sent[id] ?? []), [length - 1, sent.id]]
+    }
+    conversation.tail = conversation.tail.then(write).catch((err: Error) => {
+      if (sent === null) return
+      sent.state = 'failed'
+      sent.reason = err.message
+      this.emit('sent', sent)
+    })
   }
 
-  _open(id: string, log: LogKeys): Core {
+  // The logs read further since your last answer.
+  _seen(conversation: Conversation): Read[] {
+    const seen: Read[] = []
+    for (const reader of conversation.theirs.values()) {
+      const length = this._state.positions[reader.key] ?? 0
+      if (length > (conversation.told.get(reader.key) ?? 0)) {
+        seen.push({ key: reader.core.key!, length })
+      }
+    }
+    return seen
+  }
+
+  // Messages sent last run and not yet delivered wait for their answer
+  // again, under the same ids.
+  _resume(id: string): void {
+    for (const [index, sentId] of this._state.sent[id] ?? []) {
+      const sent = newSent(this.name)
+      sent.id = sentId
+      sent.address = id
+      this._pending.set(id + ':' + index, sent)
+    }
+    this._delivered(id, this._state.answered[id] ?? 0)
+  }
+
+  _open(id: string, log: LogKeys): Reader {
     const core = this.store.get({
       key: b4a.from(log.key, 'hex'),
       encryption: { key: b4a.from(log.encryption, 'hex') }
     })
-    core.on('append', () => this._read(id, core))
+    const reader: Reader = { core, key: log.key, running: false, again: false }
+    core.on('append', () => this._read(id, reader))
     core
       .ready()
       .then(() => {
-        core.download({ start: 0, end: -1 })
-        return this._read(id, core)
+        core.download({ start: this._state.positions[log.key] ?? 0, end: -1 })
+        return this._read(id, reader)
       })
       .catch(noop)
-    return core
+    return reader
   }
 
-  async _read(id: string, core: Core): Promise<void> {
-    const key = hex(core)
-    let read = false
-    while ((this._positions[key] ?? 0) < core.length) {
-      const index = this._positions[key] ?? 0
-      this._positions[key] = index + 1
-      let entry: Entry
-      try {
-        entry = decode(await core.get(index), this.max)
-      } catch {
-        continue
-      }
-      const conversation = this._conversations.get(id)
-      if (conversation === undefined) return
-      for (const read of entry.seen) {
-        if (b4a.equals(read.key, conversation.mine.key!)) this._seen(id, read.length)
-      }
-      if (entry.text === '') continue
-      read = true
-      const msg: Record<string, unknown> = {
-        via: this.name,
-        from: id,
-        text: entry.text,
-        direct: true,
-        at: entry.at
-      }
-      if (entry.action !== '') msg.action = entry.action
-      this.emit('message', msg)
+  // One reader per log, in order. A position moves on only once its entry
+  // was read: a block that won't come stops the reading until the next
+  // append, and only a block that doesn't decode is passed over.
+  async _read(id: string, reader: Reader): Promise<void> {
+    if (reader.running) {
+      reader.again = true
+      return
     }
-    // Say what was read, so their side knows it arrived, even by way of
-    // another device.
-    if (read) this._write(id, { text: '', action: '' }, null)
+    reader.running = true
+    const { core, key } = reader
+    let read = false
+    try {
+      while (!this.closed && this._conversations.get(id)?.theirs.get(key) === reader) {
+        const index = this._state.positions[key] ?? 0
+        if (index >= core.length) break
+        if (index >= this.maxEntries || core.byteLength > this.maxBytes) {
+          this.emit('full', id, key)
+          break
+        }
+        let block: Uint8Array
+        try {
+          block = await core.get(index, { timeout: this.timeout })
+        } catch {
+          break
+        }
+        if (this._conversations.get(id)?.theirs.get(key) !== reader) break
+        this._state.positions[key] = index + 1
+        let entry: Entry
+        try {
+          entry = decode(block, this.max)
+        } catch {
+          continue
+        }
+        this._answered(id, entry.seen)
+        if (entry.text === '') continue
+        read = true
+        const msg: Record<string, unknown> = {
+          via: this.name,
+          from: id,
+          id: key + ':' + index,
+          text: entry.text,
+          direct: true,
+          at: Math.min(entry.at, this.now())
+        }
+        if (entry.action !== '') msg.action = entry.action
+        this.emit('message', msg)
+      }
+    } finally {
+      reader.running = false
+    }
+    if (read) this._answer(id)
+    if (reader.again) {
+      reader.again = false
+      return this._read(id, reader)
+    }
   }
 
-  // An answer: every entry of yours before `seen` reached one of them.
-  _seen(id: string, seen: number): void {
+  // Say what was read, so the others know it arrived, even by way of
+  // another device: once, a moment later, for all read meanwhile.
+  _answer(id: string): void {
+    const conversation = this._conversations.get(id)
+    if (conversation === undefined || conversation.timer !== null) return
+    conversation.timer = setTimeout(() => {
+      conversation.timer = null
+      if (this._conversations.get(id) !== conversation) return
+      if (this._seen(conversation).length > 0) this._write(id, { text: '', action: '' }, null)
+    }, this.answer)
+  }
+
+  // An answer: every entry of yours before its length reached one of them.
+  _answered(id: string, seen: Read[]): void {
     const conversation = this._conversations.get(id)!
-    for (let index = conversation.seen; index < seen; index++) {
+    for (const read of seen) {
+      if (b4a.equals(read.key, conversation.mine.key!)) this._delivered(id, read.length)
+    }
+  }
+
+  _delivered(id: string, length: number): void {
+    if (length > (this._state.answered[id] ?? 0)) this._state.answered[id] = length
+    const list = this._state.sent[id] ?? []
+    for (const [index] of list) {
+      if (index >= length) continue
       const sent = this._pending.get(id + ':' + index)
-      if (sent === undefined) continue
       this._pending.delete(id + ':' + index)
+      if (sent === undefined) continue
       sent.state = 'delivered'
       this.emit('sent', sent)
     }
-    conversation.seen = Math.max(conversation.seen, seen)
+    const left = list.filter(([index]) => index >= length)
+    if (left.length > 0) this._state.sent[id] = left
+    else delete this._state.sent[id]
   }
 
   _onupload(id: string, index: number, peer: Uploaded): void {
@@ -367,22 +561,46 @@ export default class LogCarrier extends EventEmitter {
     if (sent === undefined || conversation === undefined) return
     const device = peer.remotePublicKey ? b4a.toString(peer.remotePublicKey, 'hex') : null
     if (device !== null && conversation.devices.has(device)) {
-      this._pending.delete(id + ':' + index)
-      sent.state = 'delivered'
-      this.emit('sent', sent)
+      this._delivered(id, index + 1)
     } else if (sent.state === 'sending') {
       sent.state = 'relayed'
       this.emit('sent', sent)
     }
   }
 
-  // Each conversation's own key for the blocks of your log, from your
-  // secret.
-  _key(id: string): Uint8Array {
-    return blake2b(b4a.concat([b4a.from('anypath log\n'), this._secret, b4a.from(id)]), {
-      dkLen: 32
-    })
+  async _purge(id: string, cores: Core[]): Promise<void> {
+    delete this._state.written[id]
+    const all =
+      cores.length > 0
+        ? cores
+        : [this.store.get({ name: name(id), encryption: { key: this._key(id) } })]
+    await Promise.all(
+      all.map(async (core) => {
+        await core.ready()
+        await core.purge()
+      })
+    ).catch(noop)
   }
+
+  // Each conversation's own key for the blocks of your log.
+  _key(id: string): Uint8Array {
+    return logKey(this._secret, id)
+  }
+}
+
+// The key a conversation's log is encrypted with, from the app's secret and
+// the conversation's id. It's handed to the others in person, so it must
+// never change.
+export function logKey(secret: Uint8Array, id: string): Uint8Array {
+  return blake2b(b4a.concat([b4a.from('anypath log\n'), secret, b4a.from(id)]), { dkLen: 32 })
+}
+
+function name(id: string): string {
+  return 'anypath/log/' + id
+}
+
+function newSent(via: string): Sent {
+  return { id: 0, via, state: 'sending', reason: null, address: null, as: 'native', next: [] }
 }
 
 const READ = {
@@ -425,16 +643,14 @@ const ENTRY = {
 }
 
 // Checked before it's read: a block longer than any entry can be is
-// skipped unread.
+// passed over unread.
 function decode(block: Uint8Array, max: number): Entry {
   if (block.byteLength > max + OVERHEAD) throw new Error('Entry too big')
   const entry = c.decode(ENTRY, block)
-  if (b4a.byteLength(entry.text) > max || entry.seen.length > LOGS) throw new Error('Entry too big')
+  if (b4a.byteLength(entry.text) > max || entry.seen.length > LOGS) {
+    throw new Error('Entry too big')
+  }
   return entry
-}
-
-function hex(core: Core): string {
-  return b4a.toString(core.key!, 'hex')
 }
 
 function randomId(): number {
