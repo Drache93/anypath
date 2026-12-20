@@ -38,6 +38,14 @@ const BACKDATE = 2 * 24 * 60 * 60
 const MINUTE = 60_000
 // Wrap ids remembered to drop the copy every other relay sends.
 const REMEMBER = 10_000
+// Of those, kept between runs: relays resend two days' worth.
+const KEEP = 2_000
+
+// What the app saves between runs and hands back, as `toJSON()` gives it.
+export interface NostrState {
+  since: number | null
+  ids: string[]
+}
 
 // The slice of a WebSocket the carrier uses: text frames out, frames in.
 // Events: data (string or bytes, one frame), close.
@@ -107,6 +115,9 @@ export default class NostrCarrier extends EventEmitter {
       strangerLimit?: number
       // Ask relays only for wraps from this time on (seconds).
       since?: number
+      // What the last run had, as `toJSON()` gave it: relays replay what
+      // they hold, and each wrap must still come in once.
+      state?: NostrState
     } = {}
   ) {
     super()
@@ -121,12 +132,18 @@ export default class NostrCarrier extends EventEmitter {
     this._secret = secret
     this._relays = new Map()
     this._pending = new Map()
-    this._ids = new Set()
-    this._since = opts.since ?? null
+    this._ids = new Set(opts.state?.ids)
+    this._since = opts.since ?? opts.state?.since ?? null
     this._senders = new Map()
     this._strangers = []
     this._subId = 'dm'
     this._nextId = 1
+  }
+
+  // What to hand back next run: where to ask relays from, and the wraps
+  // already taken that they may send again (the newest `KEEP`).
+  toJSON(): NostrState {
+    return { since: this._since, ids: [...this._ids].slice(-KEEP) }
   }
 
   get state(): CarrierState {

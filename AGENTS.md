@@ -73,6 +73,7 @@ npm run typecheck   # tsc --noEmit
   - `nostr-tools` runs on Bare once `bare-encoding/global` and `bare-crypto/global` are loaded (`TextEncoder`, `TextDecoder`, `crypto.getRandomValues`). `#nostr-globals` loads them on Bare only, and must be imported before `nostr-tools` anywhere, tests included.
   - `nip17.unwrapEvent` refuses a bad seal signature and a rumor whose `pubkey` isn't the seal's, but not a bad wrap signature: the carrier calls `verifyEvent` on every wrap first.
   - It takes a socket slice, not `nostr-tools`' relay classes, which expect the browser `WebSocket`. Tests drive it against the in-memory relay in `test/nostr/fake-relay.ts`.
+  - Relays replay up to two days of wraps on every subscribe, so the app saves `toJSON()` (where to ask from, and the newest wrap ids taken) and hands it back as `state`; otherwise each restart brings old messages in again.
   - Next for it: NIP-17 file messages (kind 15) for files over P2P, reconnecting relays (the app's job today), and the stranger proofs (NIP-13 work).
 - **History from trusted contacts** (`docs/history.md`, step 2): one encrypted log per shared conversation, followed only if its key is already known, capped, shown as recorded by that contact.
 - **Bitchat location channels: done** (`lib/geo.ts`). Kinds 20000 (message) and 20001 (presence) with the cell in a `g` tag and the nickname in `n`; a key per cell, HMAC-SHA256 of the cell under the seed, as Bitchat does; relays nearest the cell from Bitchat's `relays/online_relays_gps.csv`, ties by URL so everyone picks the same.

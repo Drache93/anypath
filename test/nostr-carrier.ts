@@ -293,6 +293,28 @@ test('resubscribes from the newest message seen, less two days for backdated wra
   t.is(last[2].since, newest - 2 * 24 * 60 * 60)
 })
 
+test('a wrap taken last run comes in once, though relays send it again', async (t) => {
+  const { c, relay, carrier, me } = await setup()
+  relay.inject(nip17.wrapEvent(keys().secret, { publicKey: me.pub }, 'once only'))
+  await settle()
+  const saved = JSON.parse(JSON.stringify(carrier.toJSON()))
+
+  // The next run: a new carrier, from what the last one saved.
+  const next = new NostrCarrier(me.secret, { now: c.now, state: saved })
+  const got: any[] = []
+  next.on('message', (m) => got.push(m))
+  next.attach(relay.url, relay.connect())
+  relay.inject(nip17.wrapEvent(keys().secret, { publicKey: me.pub }, 'new'))
+  await settle()
+
+  t.alike(
+    got.map((m) => m.text),
+    ['new']
+  )
+  const req = (relay.frames('REQ') as [string, string, any][]).at(-1)!
+  t.is(req[2].since, saved.since, 'and asks from where the last run got to')
+})
+
 test('caps: carries data for the app', (t) => {
   const carrier = new NostrCarrier(keys().secret)
   t.is(carrier.caps.data, true)
