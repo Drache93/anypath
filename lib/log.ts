@@ -28,10 +28,10 @@ export interface LogKeys {
   encryption: string
 }
 
-// Someone you talk to: the log they write to you, once you have it, and
-// the keys their devices connect with, hex.
+// A conversation: the logs the others in it write, one per device, as you
+// learn of them, and the keys their devices connect with, hex.
 export interface Follow {
-  log: LogKeys | null
+  logs: LogKeys[]
   devices: string[]
 }
 
@@ -46,20 +46,26 @@ export interface LogOptions {
 }
 
 // A message, or with no text only an answer: `seen` is how many entries of
-// theirs this side had read when it wrote it.
+// each other log in the conversation the writer had read.
 interface Entry {
   at: number
   text: string
   action: string
-  seen: number
+  seen: Read[]
+}
+
+interface Read {
+  key: Uint8Array
+  length: number
 }
 
 interface Conversation {
   mine: Core
-  theirs: Core | null
+  // The others' logs, by key.
+  theirs: Map<string, Core>
   devices: Set<string>
   ready: Promise<void>
-  // How many of your own entries they have said they read.
+  // How many of your own entries one of the others has said they read.
   seen: number
 }
 
@@ -74,15 +80,22 @@ interface Connection extends EventEmitter {
 
 const MAX = 4096
 
-// Room in a block for its time, the lengths and an action's name.
-const OVERHEAD = 128
+// The most logs an answer names: devices in one conversation.
+const LOGS = 64
 
-// A conversation is two logs, one written by each side, replicated over
-// every connection the app hands over, Bluetooth or the internet. A message
-// is an entry in your log to them; each side answers what it read with an
-// entry in its own. Any device that holds a log carries it on, so a message
-// can hop: it's `relayed` once a device other than theirs has it, and
-// `delivered` once one of their devices has it, or their answer says so.
+// Room in a block for its time, the lengths, an action's name and an
+// answer naming every log.
+const OVERHEAD = 128 + LOGS * 40
+
+// A conversation is a set of logs, one written by each device in it: two
+// people, someone's several devices, or a room of many. Every device in it
+// follows all of them, and every connection the app hands over replicates
+// them, Bluetooth or the internet. So any two devices of the conversation
+// that meet bring each other up to date with all it has seen, and messages
+// spread through it with nobody outside needed. A message is an entry in
+// your log; each device answers what it read with an entry in its own. It's
+// `relayed` once another device has it, and `delivered` once a device of
+// the others' has it, or an answer says so, however it got there.
 //
 // A peer's address here is the conversation's id, the app's own. Events:
 // update, sent (Sent), message (Incoming).
@@ -95,7 +108,6 @@ export default class LogCarrier extends EventEmitter {
 
   _secret: Uint8Array
   _conversations: Map<string, Conversation>
-  _carried: Map<string, Core>
   _connections: Map<string, number>
   _positions: Record<string, number>
   // Sent messages by conversation and index in its log.
@@ -123,7 +135,6 @@ export default class LogCarrier extends EventEmitter {
 
     this._secret = secret
     this._conversations = new Map()
-    this._carried = new Map()
     this._connections = new Map()
     this._positions = { ...opts.positions }
     this._pending = new Map()
@@ -137,19 +148,24 @@ export default class LogCarrier extends EventEmitter {
     return this._connections.size > 0
   }
 
-  // Start a conversation, or update it: your log to them is made if it's
-  // new, and theirs is followed once you have it.
+  // Start a conversation, or update it: your log in it is made if it's
+  // new, and each of the others' is followed from when you learn of it.
   follow(id: string, follow: Follow): void {
     const known = this._conversations.get(id)
     const mine =
       known?.mine ??
       this.store.get({ name: 'anypath/log/' + id, encryption: { key: this._key(id) } })
-    const theirs = known?.theirs ?? (follow.log === null ? null : this._open(id, follow.log))
+    const theirs = known?.theirs ?? new Map<string, Core>()
+    for (const log of follow.logs) {
+      if (!theirs.has(log.key)) theirs.set(log.key, this._open(id, log))
+    }
     const conversation: Conversation = {
       mine,
       theirs,
       devices: new Set(follow.devices),
-      ready: Promise.all([mine.ready(), theirs?.ready()]).then(noop),
+      ready: Promise.all([mine.ready(), ...[...theirs.values()].map((core) => core.ready())]).then(
+        noop
+      ),
       seen: known?.seen ?? 0
     }
     if (known === undefined) {
@@ -167,20 +183,8 @@ export default class LogCarrier extends EventEmitter {
     if (conversation === undefined) return
     this._conversations.delete(id)
     conversation.mine.close().catch(noop)
-    conversation.theirs?.close().catch(noop)
+    for (const core of conversation.theirs.values()) core.close().catch(noop)
     this.emit('update')
-  }
-
-  // Hold someone else's log, to carry it on to whoever else follows it:
-  // only its key, so its entries stay unreadable here.
-  carry(key: string): void {
-    if (this._carried.has(key)) return
-    const core = this.store.get({ key: b4a.from(key, 'hex') })
-    core
-      .ready()
-      .then(() => core.download({ start: 0, end: -1 }))
-      .catch(noop)
-    this._carried.set(key, core)
   }
 
   // Your log to them, for them to follow: once it's ready.
@@ -279,7 +283,10 @@ export default class LogCarrier extends EventEmitter {
     const { mine, ready, theirs } = conversation
     ready
       .then(() => {
-        const seen = theirs === null ? 0 : (this._positions[hex(theirs)] ?? 0)
+        const seen = [...theirs.values()].map((core) => ({
+          key: core.key!,
+          length: this._positions[hex(core)] ?? 0
+        }))
         if (sent !== null) this._pending.set(id + ':' + mine.length, sent)
         return mine.append(c.encode(ENTRY, { at: this.now(), seen, ...entry }))
       })
@@ -319,8 +326,11 @@ export default class LogCarrier extends EventEmitter {
       } catch {
         continue
       }
-      if (!this._conversations.has(id)) return
-      this._seen(id, entry.seen)
+      const conversation = this._conversations.get(id)
+      if (conversation === undefined) return
+      for (const read of entry.seen) {
+        if (b4a.equals(read.key, conversation.mine.key!)) this._seen(id, read.length)
+      }
       if (entry.text === '') continue
       read = true
       const msg: Record<string, unknown> = {
@@ -338,7 +348,7 @@ export default class LogCarrier extends EventEmitter {
     if (read) this._write(id, { text: '', action: '' }, null)
   }
 
-  // Their answer: every entry of yours before `seen` reached them.
+  // An answer: every entry of yours before `seen` reached one of them.
   _seen(id: string, seen: number): void {
     const conversation = this._conversations.get(id)!
     for (let index = conversation.seen; index < seen; index++) {
@@ -375,25 +385,41 @@ export default class LogCarrier extends EventEmitter {
   }
 }
 
+const READ = {
+  preencode(state: any, m: Read) {
+    c.fixed32.preencode(state, m.key)
+    c.uint.preencode(state, m.length)
+  },
+  encode(state: any, m: Read) {
+    c.fixed32.encode(state, m.key)
+    c.uint.encode(state, m.length)
+  },
+  decode(state: any): Read {
+    return { key: c.fixed32.decode(state), length: c.uint.decode(state) }
+  }
+}
+
+const READS = c.array(READ)
+
 const ENTRY = {
   preencode(state: any, m: Entry) {
     c.uint.preencode(state, m.at)
     c.string.preencode(state, m.text)
     c.string.preencode(state, m.action)
-    c.uint.preencode(state, m.seen)
+    READS.preencode(state, m.seen)
   },
   encode(state: any, m: Entry) {
     c.uint.encode(state, m.at)
     c.string.encode(state, m.text)
     c.string.encode(state, m.action)
-    c.uint.encode(state, m.seen)
+    READS.encode(state, m.seen)
   },
   decode(state: any): Entry {
     return {
       at: c.uint.decode(state),
       text: c.string.decode(state),
       action: c.string.decode(state),
-      seen: c.uint.decode(state)
+      seen: READS.decode(state)
     }
   }
 }
@@ -403,7 +429,7 @@ const ENTRY = {
 function decode(block: Uint8Array, max: number): Entry {
   if (block.byteLength > max + OVERHEAD) throw new Error('Entry too big')
   const entry = c.decode(ENTRY, block)
-  if (b4a.byteLength(entry.text) > max) throw new Error('Entry too big')
+  if (b4a.byteLength(entry.text) > max || entry.seen.length > LOGS) throw new Error('Entry too big')
   return entry
 }
 
