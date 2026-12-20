@@ -1,5 +1,5 @@
 import test from 'brittle'
-import { valid, center, closest, georelays, level } from '../lib/geohash.ts'
+import { valid, center, closest, encode, georelays, level, neighbours } from '../lib/geohash.ts'
 
 test('a geohash is base32 letters, one to twelve, any case', (t) => {
   t.ok(valid('sx8d'))
@@ -19,9 +19,40 @@ test('the centre of a cell', (t) => {
   t.ok(sofia.lat > 42 && sofia.lat < 43 && sofia.lon > 23 && sofia.lon < 24)
 })
 
+test('a position as a cell of any length', (t) => {
+  t.is(encode(57.64911, 10.40744, 11), 'u4pruydqqvj')
+  t.is(encode(41.8383, 23.4885, 5), 'sx2wn', 'Bansko’s centre')
+  t.is(encode(41.8383, 23.4885, 2), 'sx')
+  t.is(encode(-33.8688, 151.2093, 6), 'r3gx2f', 'south and east of zero')
+  t.is(encode(90, 180, 3), 'zzz', 'the far corner')
+})
+
+test('the eight cells around a cell, of the same length', (t) => {
+  t.alike(
+    neighbours('sx2wn').sort(),
+    ['sx2tv', 'sx2ty', 'sx2tz', 'sx2wj', 'sx2wp', 'sx2wq', 'sx2wr', 'sx2wm'].sort()
+  )
+  for (const cell of neighbours('sx8d')) t.is(cell.length, 4)
+  t.absent(neighbours('sx8d').includes('sx8d'), 'not itself')
+})
+
+test('around a cell across the date line and at a pole', (t) => {
+  const east = neighbours('rzzz')
+  t.is(east.length, 8)
+  t.ok(
+    east.some((cell) => cell.startsWith('2')),
+    'wraps to the western side'
+  )
+  const north = neighbours('zzzz')
+  t.is(north.length, 5, 'nothing north of the pole')
+})
+
 test('levels by length, as Bitchat names them', (t) => {
   t.is(level('sx'), 'region')
-  t.is(level('sx8'), null)
+  t.is(level('sx8'), 'province', 'three letters count as a province, as in Bitchat')
+  t.is(level('s'), 'region')
+  t.is(level('sx8dcmpqr'), 'building', 'and anything smaller')
+  t.is(level(''), null)
   t.is(level('sx8d'), 'province')
   t.is(level('sx8dc'), 'city')
   t.is(level('sx8dcm'), 'neighborhood')
@@ -58,4 +89,16 @@ test('the closest relays to a cell, nearest first, ties by URL so everyone picks
   ])
   t.is(closest(relays, 'sx8d').length, 4, 'five by default, or all there are')
   t.alike(closest(relays, 'not a cell'), [])
+})
+
+test('around a cell across the date line westward, at the south pole, and one letter long', (t) => {
+  const southwest = neighbours('0000')
+  t.ok(
+    southwest.some((cell) => cell.startsWith('p')),
+    'wraps to the eastern side'
+  )
+  t.is(southwest.length, 5, 'nothing south of the pole')
+  const wide = neighbours('s')
+  t.is(wide.length, 8)
+  for (const cell of wide) t.is(cell.length, 1)
 })
