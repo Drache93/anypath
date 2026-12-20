@@ -366,7 +366,12 @@ export default class LogCarrier extends EventEmitter {
 
     sent.id = randomId()
     sent.address = id
-    this._write(id, { text: out.text, action: out.action ?? '', ...data }, sent)
+    // Data goes instead of a line, as on every carrier.
+    const entry =
+      data.type === ''
+        ? { text: out.text, action: out.action ?? '', ...data }
+        : { text: '', action: '', ...data }
+    this._write(id, entry, sent)
     return sent
   }
 
@@ -548,13 +553,16 @@ export default class LogCarrier extends EventEmitter {
           direct: true,
           at: Math.min(entry.at, this.now())
         }
-        if (entry.type !== '') msg.data = { type: entry.type, body: entry.body }
+        if (entry.type !== '') {
+          msg.text = ''
+          msg.data = { type: entry.type, body: entry.body }
+        }
         // Only the device holding this log's key can write to it: proof of
         // that device, which the app matches against the log keys it was
         // handed, never against `from`. Your own devices' logs prove only
         // that you wrote it, so they carry none.
         if (!reader.own) msg.proof = { kind: 'key', key }
-        if (entry.action !== '') msg.action = entry.action
+        if (entry.action !== '' && entry.type === '') msg.action = entry.action
         this.emit('message', msg)
       }
     } finally {

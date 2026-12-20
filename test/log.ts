@@ -584,3 +584,16 @@ test('data too long for an entry fails at once', async (t) => {
   const sent = a.carrier.send(to('b'), { text: '', data: { type: 't', body: 'x'.repeat(101) } })
   t.is(sent.reason, 'TOO_LONG')
 })
+
+test('data goes instead of a line, not beside one', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const hangUp = await connect(a, b)
+  const arrived: Promise<Incoming> = next(b.carrier, 'message')
+  a.carrier.send(to('b'), { text: 'hello', data: { type: 't', body: 'x' } })
+  const msg = await arrived
+  t.is(msg.text, '')
+  t.alike(msg.data, { type: 't', body: 'x' })
+  hangUp()
+})

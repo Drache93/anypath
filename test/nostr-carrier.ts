@@ -350,3 +350,20 @@ test('data longer than a message carries fails at once', async (t) => {
   })
   t.is(sent.reason, 'TOO_LONG')
 })
+
+test('data with tags that are not a list, or an empty type, is passed over', async (t) => {
+  const { relay, carrier, me } = await setup()
+  const ana = keys()
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+  // Sealed by hand: nostr-tools won't make a rumor with such tags.
+  const crafted = (tags: unknown) => {
+    const rumor = { kind: 30078, content: 'x', tags, created_at: 1, pubkey: ana.pub, id: 'x' }
+    return nip59.createWrap(nip59.createSeal(rumor as any, ana.secret, me.pub), me.pub)
+  }
+  relay.inject(crafted('nope'))
+  relay.inject(crafted([null]))
+  relay.inject(crafted([['d', '']]))
+  await settle()
+  t.is(got.length, 0)
+})

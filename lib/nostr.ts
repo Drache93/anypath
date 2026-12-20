@@ -319,8 +319,9 @@ export default class NostrCarrier extends EventEmitter {
       return
     }
     if ((rumor.kind !== 14 && rumor.kind !== DATA) || rumor.pubkey === this.publicKey) return
-    const type = rumor.kind === DATA ? rumor.tags.find((t) => t[0] === 'd')?.[1] : undefined
-    if (rumor.kind === DATA && typeof type !== 'string') return
+    // A rumor is only parsed JSON: its tags may be anything.
+    const type = rumor.kind === DATA ? typeOf(rumor.tags) : undefined
+    if (rumor.kind === DATA && type === null) return
 
     if (this._since === null || event.created_at - BACKDATE > this._since) {
       this._since = event.created_at - BACKDATE
@@ -332,7 +333,7 @@ export default class NostrCarrier extends EventEmitter {
     this._senders.set(from, this.now())
     // The seal is signed by its sender's key, checked by unwrapEvent.
     const proof = { kind: 'key' as const, key: from }
-    if (type !== undefined) {
+    if (type !== undefined && type !== null) {
       const data = { type, body: rumor.content }
       this.emit('message', { via: this.name, from, text: '', data, proof })
     } else {
@@ -381,4 +382,11 @@ function fail(sent: Sent, reason: string): Sent {
   sent.state = 'failed'
   sent.reason = reason
   return sent
+}
+
+// The `d` tag of application data: its type, or null when it has none.
+function typeOf(tags: unknown): string | null {
+  if (!Array.isArray(tags)) return null
+  const tag = tags.find((t) => Array.isArray(t) && t[0] === 'd')
+  return typeof tag?.[1] === 'string' && tag[1] !== '' ? tag[1] : null
 }

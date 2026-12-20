@@ -161,12 +161,14 @@ export default class AnyPath extends EventEmitter {
   // The carriers that could take a message to `peer`, best first: those
   // that reach them now, then those that might, each in preferred order.
   // `size` leaves out carriers whose messages are too short.
-  options(peer: Peer, opts: { size?: number } = {}): Option[] {
+  // `data`: only carriers that carry data for the app.
+  options(peer: Peer, opts: { size?: number; data?: boolean } = {}): Option[] {
     const size = opts.size ?? 0
     const options: Option[] = []
     for (const carrier of this.carriers) {
       if (!this.enabled(carrier.name)) continue
       if (carrier.caps.text < size || carrier.caps.text === 0) continue
+      if (opts.data === true && !carrier.caps.data) continue
       const reach = carrier.reaches(peer)
       if (reach !== 'no') options.push({ carrier: carrier.name, reach, caps: carrier.caps })
     }
@@ -185,8 +187,11 @@ export default class AnyPath extends EventEmitter {
   // Send over `via`, or the best option, or the route. The result carries
   // the remaining options in `next`.
   send(peer: Peer, out: Outgoing, opts: { via?: string } = {}): Sent {
-    const options = this.options(peer, { size: b4a.byteLength(out.text) })
-    const via = opts.via ?? options[0]?.carrier ?? this.route()
+    // Data goes only where a carrier carries it, never as an empty line.
+    const data = out.data ?? null
+    const size = b4a.byteLength(data === null ? out.text : data.type + data.body)
+    const options = this.options(peer, { size, data: data !== null })
+    const via = opts.via ?? options[0]?.carrier ?? (data === null ? this.route() : null)
     if (via === null) return noCarrier()
     const sent = this.get(via)!.send(peer, out)
     sent.next = options.map((o) => o.carrier).filter((name) => name !== via)
@@ -203,7 +208,9 @@ export default class AnyPath extends EventEmitter {
       msg.to ?? null,
       msg.text,
       msg.action ?? null,
-      msg.id ?? null
+      msg.id ?? null,
+      msg.data?.type ?? null,
+      msg.data?.body ?? null
     ])
     this._recent = this._recent.filter((r) => Math.abs(this.now() - r.at) <= this.window * 2)
     if (this._recent.some((r) => r.key === key && Math.abs(r.at - at) <= this.window)) return
