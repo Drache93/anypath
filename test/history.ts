@@ -238,18 +238,19 @@ test('what came from the other device isn’t recorded again', async (t) => {
   )
 })
 
-test('carrier changes are written at most once per `every`', async (t) => {
+test('who a carrier sees is written at most once per `every`', async (t) => {
   const c = clock()
   const irc = new FakeIrc('kai')
   const carrier = new IrcCarrier({ now: c.now })
   const paths = new AnyPath([carrier])
   const history = new FakeLog<Record>()
+  carrier.attach(irc)
+  irc.welcome()
   const recorder = new Recorder(paths, history, { now: c.now, every: 50 })
   t.teardown(() => recorder.close())
 
-  carrier.attach(irc)
-  irc.welcome()
   irc.emit('names', '#mesh', ['kai', 'ana'])
+  irc.emit('names', '#mesh', ['kai', 'ana', 'bo'])
   await recorder.flushed()
   const soon = (await records(history)).filter((r) => r.type === 'carrier').length
 
@@ -259,9 +260,31 @@ test('carrier changes are written at most once per `every`', async (t) => {
   const all = (await records(history)).filter((r) => r.type === 'carrier') as any[]
 
   t.is(soon, 1, 'the first right away, the burst after it held back')
-  t.is(all.length, 2)
-  t.is(all[1].state, 'on')
-  t.is(all[1].peers.length, 1)
+  t.is(all.length, 2, 'then the burst in one')
+  t.is(all[1].peers.length, 2)
+})
+
+test('a carrier going up or down is written at once, however soon after the last', async (t) => {
+  const c = clock()
+  const irc = new FakeIrc('kai')
+  const carrier = new IrcCarrier({ now: c.now })
+  const paths = new AnyPath([carrier])
+  const history = new FakeLog<Record>()
+  const recorder = new Recorder(paths, history, { now: c.now, every: 60_000 })
+  t.teardown(() => recorder.close())
+
+  carrier.attach(irc)
+  irc.emit('names', '#mesh', ['kai', 'ana'])
+  irc.welcome()
+  await recorder.flushed()
+  const up = (await records(history)).filter((r) => r.type === 'carrier') as any[]
+  t.is(up.at(-1).state, 'on', 'up, without waiting')
+  t.is(up.at(-1).peers.length, 1, 'with who it sees, held back until then')
+
+  irc.close()
+  await recorder.flushed()
+  const down = (await records(history)).filter((r) => r.type === 'carrier') as any[]
+  t.is(down.at(-1).state, 'off', 'down, without waiting')
 })
 
 test('another device that can’t be reached isn’t a way out, whatever it last said', async (t) => {
