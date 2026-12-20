@@ -8,6 +8,11 @@ import { clock, peer } from './fake.ts'
 
 const SOFIA = 'sx8dc'
 
+// The subscription the carrier asked for last on a socket.
+function sub(socket: { received: unknown[][] }): string {
+  return socket.received.filter((f) => f[0] === 'REQ').at(-1)![1] as string
+}
+
 // Let queued frames go both ways until nothing moves.
 async function settle() {
   for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0))
@@ -17,7 +22,7 @@ function seed(byte = 1) {
   return b4a.alloc(32, byte)
 }
 
-async function setup(opts: { nick?: string; limit?: number } = {}) {
+async function setup(opts: { nick?: string; limit?: number; each?: number } = {}) {
   const c = clock(1_700_000_000_000)
   const relay = new FakeRelay()
   const carrier = new GeoCarrier(seed(), { now: c.now, ...opts })
@@ -29,11 +34,14 @@ async function setup(opts: { nick?: string; limit?: number } = {}) {
 
 // Someone else in the cell, as Bitchat writes it: kind 20000, the cell in a
 // `g` tag, their nickname in `n`.
-function said(text: string, opts: { cell?: string; nick?: string; secret?: Uint8Array } = {}) {
+function said(
+  text: string,
+  opts: { cell?: string; nick?: string; secret?: Uint8Array; at?: number } = {}
+) {
   const tags = [['g', opts.cell ?? SOFIA]]
   if (opts.nick !== undefined) tags.push(['n', opts.nick])
   return pure.finalizeEvent(
-    { kind: 20000, created_at: 1_700_000_000, tags, content: text },
+    { kind: 20000, created_at: opts.at ?? 1_700_000_000, tags, content: text },
     opts.secret ?? pure.generateSecretKey()
   )
 }
@@ -72,13 +80,21 @@ test('subscribes to messages and presence in the cells followed, and follows mor
   await settle()
   ;[, , filter] = relay.frames('REQ').at(-1) as [string, string, any]
   t.alike(filter['#g'], [SOFIA, 'sx8d'])
-  t.is((relay.frames('REQ').at(-1) as string[])[1], id, 'the same subscription, replaced')
+  t.not((relay.frames('REQ').at(-1) as string[])[1], id, 'a new subscription')
+  t.ok(
+    relay.frames('CLOSE').some((f) => f[1] === id),
+    'the old one closed'
+  )
   t.alike(carrier.followed(), [SOFIA, 'sx8d'])
 
   carrier.unfollow(SOFIA)
   carrier.unfollow('sx8d')
   await settle()
-  t.alike(relay.frames('CLOSE').at(-1), ['CLOSE', id], 'nothing followed: closed')
+  t.alike(
+    relay.frames('CLOSE').at(-1),
+    ['CLOSE', (relay.frames('REQ').at(-1) as string[])[1]],
+    'nothing followed: closed'
+  )
 })
 
 test('cells are kept lower case, and a string that is not one is refused', (t) => {
@@ -196,15 +212,32 @@ test('our own messages, cells not followed, bad signatures and other kinds stay 
   const elsewhere = said('far', { cell: 'u33d' })
   const socket = relay.sockets[0]
   for (const event of [forged, elsewhere, { ...said('x'), kind: 1 }]) {
-    socket.raw(JSON.stringify(['EVENT', 'geo', event]))
+    socket.raw(JSON.stringify(['EVENT', sub(socket), event]))
   }
   socket.raw('{not json')
-  socket.raw(JSON.stringify(['EVENT', 'geo', said('y'.repeat(70000))]))
+  socket.raw(JSON.stringify(['EVENT', sub(socket), said('y'.repeat(70000))]))
   await settle()
   t.is(got.length, 0)
 })
 
-test('only so many messages a minute come in from each cell', async (t) => {
+test('only so many messages a minute come in from each sender', async (t) => {
+  const { c, relay, carrier } = await setup({ each: 2 })
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m.text))
+
+  const spammer = pure.generateSecretKey()
+  for (const text of ['1', '2', '3', '4']) relay.inject(said(text, { secret: spammer }))
+  relay.inject(said('maria'))
+  await settle()
+  t.alike(got, ['1', '2', 'maria'], "one sender's flood doesn't drown anyone else")
+
+  c.tick(60_001)
+  relay.inject(said('5', { secret: spammer }))
+  await settle()
+  t.alike(got, ['1', '2', 'maria', '5'])
+})
+
+test('and so many from each cell, however many senders', async (t) => {
   const { c, relay, carrier } = await setup({ limit: 2 })
   const got: any[] = []
   carrier.on('message', (m: any) => got.push(m.text))
@@ -217,6 +250,89 @@ test('only so many messages a minute come in from each cell', async (t) => {
   relay.inject(said('4'))
   await settle()
   t.alike(got, ['1', '2', '4'])
+})
+
+test('what a relay replays from before we asked is marked old, held to each minute it was sent in', async (t) => {
+  const c = clock(1_700_000_000_000)
+  const relay = new FakeRelay()
+  const carrier = new GeoCarrier(seed(), { now: c.now, each: 2 })
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push([m.text, m.old === true]))
+  const spammer = pure.generateSecretKey()
+  const before = 1_700_000_000 - 30 * 60
+
+  // A relay that keeps place messages has some from the last half hour:
+  // three from one key in one minute, two from it in the next.
+  for (let i = 0; i < 3; i++) relay.events.push(said('a' + i, { secret: spammer, at: before }))
+  for (let i = 0; i < 2; i++) relay.events.push(said('b' + i, { secret: spammer, at: before + 60 }))
+  // And one older than we ask for, sent anyway.
+  relay.events.push(said('ancient', { at: before - 60 * 60 }))
+
+  carrier.follow(SOFIA)
+  carrier.attach(relay.url, relay.connect())
+  await settle()
+  relay.inject(said('now'))
+  await settle()
+
+  t.alike(got, [
+    ['a0', true],
+    ['a1', true],
+    ['b0', true],
+    ['b1', true],
+    ['now', false]
+  ])
+})
+
+test('a relay that never says it caught up passes nothing off as old', async (t) => {
+  const c = clock(1_700_000_000_000)
+  const relay = new FakeRelay()
+  const carrier = new GeoCarrier(seed(), { now: c.now, each: 2 })
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push([m.text, m.old === true]))
+  const spammer = pure.generateSecretKey()
+
+  carrier.follow(SOFIA)
+  const socket = relay.connect()
+  socket.write = (data: string) => {
+    socket.received.push(JSON.parse(data))
+    return true
+  }
+  carrier.attach(relay.url, socket)
+  for (let i = 0; i < 4; i++) {
+    socket.raw(JSON.stringify(['EVENT', sub(socket), said('live ' + i, { secret: spammer })]))
+  }
+  await settle()
+  t.alike(got, [
+    ['live 0', false],
+    ['live 1', false]
+  ])
+})
+
+test('an answer to an earlier ask is ignored once we ask again', async (t) => {
+  const { relay, carrier } = await setup({ each: 1 })
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push([m.text, m.old === true]))
+  const socket = relay.sockets[0]
+  const first = sub(socket)
+  // The relay is slow: it hasn't answered the next ask yet.
+  socket.write = (data: string) => {
+    socket.received.push(JSON.parse(data))
+    return true
+  }
+
+  carrier.follow('sx8d')
+  socket.raw(JSON.stringify(['EVENT', first, said('stale')]))
+  socket.raw(JSON.stringify(['EOSE', first]))
+  socket.raw(
+    JSON.stringify(['EVENT', sub(socket), said('then', { cell: 'sx8d', at: 1_699_999_000 })])
+  )
+  await settle()
+  t.alike(got, [['then', true]], "the old subscription's event and its end are both ignored")
+
+  socket.raw(JSON.stringify(['EOSE', sub(socket)]))
+  socket.raw(JSON.stringify(['EVENT', sub(socket), said('live', { cell: 'sx8d' })]))
+  await settle()
+  t.alike(got.at(-1), ['live', false], 'caught up once this ask is answered')
 })
 
 test('presence: announced only in region, province and city cells, and counted coming in', async (t) => {
@@ -381,7 +497,7 @@ test('activity is kept while a cell is followed or watched, and dropped after', 
 })
 
 test('a cell counts at most a thousand people and messages', async (t) => {
-  const { relay, carrier } = await setup({ limit: 2000 })
+  const { relay, carrier } = await setup({ limit: 2000, each: 2000 })
   carrier.watch(['sx2wn'])
   for (let i = 0; i < 1010; i++) relay.inject(said(String(i), { cell: 'sx2wn' }))
   await settle()
