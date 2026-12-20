@@ -50,7 +50,9 @@ test('around a cell across the date line and at a pole', (t) => {
 test('levels by length, as Bitchat names them', (t) => {
   t.is(level('sx'), 'region')
   t.is(level('sx8'), 'province', 'three letters count as a province, as in Bitchat')
-  t.is(level('sx8dcmpqr'), null)
+  t.is(level('s'), 'region')
+  t.is(level('sx8dcmpqr'), 'building', 'and anything smaller')
+  t.is(level(''), null)
   t.is(level('sx8d'), 'province')
   t.is(level('sx8dc'), 'city')
   t.is(level('sx8dcm'), 'neighborhood')
@@ -87,4 +89,16 @@ test('the closest relays to a cell, nearest first, ties by URL so everyone picks
   ])
   t.is(closest(relays, 'sx8d').length, 4, 'five by default, or all there are')
   t.alike(closest(relays, 'not a cell'), [])
+})
+
+test('around a cell across the date line westward, at the south pole, and one letter long', (t) => {
+  const southwest = neighbours('0000')
+  t.ok(
+    southwest.some((cell) => cell.startsWith('p')),
+    'wraps to the eastern side'
+  )
+  t.is(southwest.length, 5, 'nothing south of the pole')
+  const wide = neighbours('s')
+  t.is(wide.length, 8)
+  for (const cell of wide) t.is(cell.length, 1)
 })

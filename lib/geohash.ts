@@ -6,6 +6,7 @@ const CELL = /^[0-9bcdefghjkmnpqrstuvwxyz]{1,12}$/
 
 // Bitchat's channel levels, by geohash length.
 const LEVELS: Record<number, string> = {
+  1: 'region',
   2: 'region',
   3: 'province',
   4: 'province',
@@ -26,6 +27,7 @@ export function valid(geohash: string): boolean {
 }
 
 export function level(geohash: string): string | null {
+  if (geohash.length > 8) return 'building'
   return LEVELS[geohash.length] ?? null
 }
 

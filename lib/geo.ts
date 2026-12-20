@@ -63,6 +63,7 @@ interface Pending {
 interface Activity {
   people: Map<string, number>
   messages: number[]
+  last: number | null
 }
 
 export interface Busy {
@@ -185,6 +186,8 @@ export default class GeoCarrier extends EventEmitter {
       if (!valid(cell)) throw new Error('Not a geohash: ' + cell)
       next.add(cell.toLowerCase())
     }
+    // The same cells: no new subscription, which would replay the last hour.
+    if (next.size === this._watched.size && [...next].every((c) => this._watched.has(c))) return
     for (const cell of this._watched) {
       if (!next.has(cell) && !this._cells.has(cell)) this._activity.delete(cell)
     }
@@ -195,15 +198,12 @@ export default class GeoCarrier extends EventEmitter {
   // How busy a cell followed or watched is: others here in the last few
   // minutes, messages in the last hour and when the last one was sent.
   activity(cell: string): Busy {
-    const busy: Busy = { here: 0, messages: 0, last: null }
     const activity = this._activity.get(cell.toLowerCase())
-    if (activity === undefined) return busy
+    if (activity === undefined) return { here: 0, messages: 0, last: null }
+    const busy: Busy = { here: 0, messages: 0, last: activity.last }
     const now = this.now()
     for (const at of activity.people.values()) if (now - at < HERE) busy.here++
-    for (const at of activity.messages) {
-      if (now - at < LOOKBACK * 1000) busy.messages++
-      if (busy.last === null || at > busy.last) busy.last = at
-    }
+    for (const at of activity.messages) if (now - at < LOOKBACK * 1000) busy.messages++
     return busy
   }
 
@@ -443,7 +443,7 @@ export default class GeoCarrier extends EventEmitter {
     const at = Math.min(event.created_at * 1000, now)
     let activity = this._activity.get(cell)
     if (activity === undefined) {
-      activity = { people: new Map(), messages: [] }
+      activity = { people: new Map(), messages: [], last: null }
       this._activity.set(cell, activity)
     }
 
@@ -458,6 +458,7 @@ export default class GeoCarrier extends EventEmitter {
 
     if (event.kind !== MESSAGE) return
     activity.messages.push(at)
+    if (activity.last === null || at > activity.last) activity.last = at
     if (activity.messages.length > KEEP) activity.messages.shift()
   }
 

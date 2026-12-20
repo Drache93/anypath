@@ -303,7 +303,6 @@ test('activity in a followed cell counts too, and its messages still come in', a
   const { relay, carrier } = await setup()
   const got: any[] = []
   carrier.on('message', (m: any) => got.push(m.text))
-  carrier.watch([SOFIA])
 
   relay.inject(said('hi'))
   await settle()
@@ -335,4 +334,59 @@ test('old events say when they were sent, not when they arrived', async (t) => {
 test('a watched cell that is not a geohash is refused', (t) => {
   const carrier = new GeoCarrier(seed())
   t.exception(() => carrier.watch(['sofia']))
+})
+
+test('the last message stays the last, whatever comes after it', async (t) => {
+  const { c, relay, carrier } = await setup()
+  carrier.watch(['sx2wn'])
+  relay.inject(said('earlier', { cell: 'sx2wn' }))
+  await settle()
+  c.tick(61 * 60_000)
+  relay.inject(
+    pure.finalizeEvent(
+      { kind: 20001, created_at: Math.floor(c.now() / 1000), tags: [['g', 'sx2wn']], content: '' },
+      pure.generateSecretKey()
+    )
+  )
+  await settle()
+  t.alike(carrier.activity('sx2wn'), { here: 1, messages: 0, last: 1_700_000_000_000 })
+})
+
+test('watching the same cells again asks relays nothing new', async (t) => {
+  const { relay, carrier } = await setup()
+  carrier.watch(['sx2wn', 'sx2ty'])
+  await settle()
+  const asked = relay.frames('REQ').length
+  carrier.watch(['sx2ty', 'SX2WN'])
+  await settle()
+  t.is(relay.frames('REQ').length, asked)
+})
+
+test('activity is kept while a cell is followed or watched, and dropped after', async (t) => {
+  const { relay, carrier } = await setup()
+  carrier.follow('sx2wn')
+  carrier.watch(['sx2wn'])
+  relay.inject(said('one', { cell: 'sx2wn' }))
+  relay.inject(said('two'))
+  await settle()
+
+  carrier.unfollow('sx2wn')
+  t.is(carrier.activity('sx2wn').messages, 1, 'still watched')
+  carrier.watch([SOFIA])
+  carrier.watch([])
+  t.is(carrier.activity(SOFIA).messages, 1, 'still followed')
+  t.is(carrier.activity('sx2wn').messages, 0, 'neither: forgotten')
+  carrier.unfollow(SOFIA)
+  t.is(carrier.activity(SOFIA).messages, 0)
+})
+
+test('a cell counts at most a thousand people and messages', async (t) => {
+  const { relay, carrier } = await setup({ limit: 2000 })
+  carrier.watch(['sx2wn'])
+  for (let i = 0; i < 1010; i++) relay.inject(said(String(i), { cell: 'sx2wn' }))
+  await settle()
+  for (let i = 0; i < 20; i++) await settle()
+  const busy = carrier.activity('sx2wn')
+  t.ok(busy.here <= 1000 && busy.here > 900, 'here capped')
+  t.ok(busy.messages <= 1000 && busy.messages > 900, 'messages capped')
 })
