@@ -280,10 +280,14 @@ test('detach hangs up on a relay', async (t) => {
 })
 
 test('resubscribes from the newest message seen, less two days for backdated wraps', async (t) => {
-  const { relay, carrier, me } = await setup()
+  const { c, relay, carrier, me } = await setup()
   relay.inject(nip17.wrapEvent(keys().secret, { publicKey: me.pub }, 'hi'))
   await settle()
-  const newest = Math.max(...relay.events.map((e) => e.created_at))
+  // Never later than now, whatever the wrap says.
+  const newest = Math.min(
+    Math.max(...relay.events.map((e) => e.created_at)),
+    Math.floor(c.now() / 1000)
+  )
 
   carrier.detach(relay.url)
   carrier.attach(relay.url, relay.connect())
@@ -291,6 +295,102 @@ test('resubscribes from the newest message seen, less two days for backdated wra
 
   const last = (relay.frames('REQ') as [string, string, any][]).at(-1)!
   t.is(last[2].since, newest - 2 * 24 * 60 * 60)
+})
+
+test('a wrap taken last run comes in once, though relays send it again', async (t) => {
+  const { c, relay, carrier, me } = await setup()
+  relay.inject(nip17.wrapEvent(keys().secret, { publicKey: me.pub }, 'once only'))
+  await settle()
+  const saved = JSON.parse(JSON.stringify(carrier.toJSON()))
+  t.is(saved.seen.length, 1)
+
+  // The next run: a new carrier, from what the last one saved.
+  const next = new NostrCarrier(me.secret, { now: c.now, state: saved })
+  const got: any[] = []
+  next.on('message', (m) => got.push(m))
+  next.attach(relay.url, relay.connect())
+  relay.inject(nip17.wrapEvent(keys().secret, { publicKey: me.pub }, 'new'))
+  await settle()
+
+  t.alike(
+    got.map((m) => m.text),
+    ['new']
+  )
+  const req = (relay.frames('REQ') as [string, string, any][]).at(-1)!
+  t.is(req[2].since, saved.since, 'and asks from where the last run got to')
+})
+
+test("a wrap dated ahead can't make the next run ask from the future", async (t) => {
+  const { c, relay, carrier, me } = await setup()
+  const ana = keys()
+  const year = 365 * 24 * 60 * 60
+  const now = Math.floor(c.now() / 1000)
+  const ahead = nip59.wrapEvent(
+    nip59.createRumor({ kind: 14, content: 'from the future', tags: [] }, ana.secret),
+    ana.secret,
+    me.pub
+  )
+  // Re-signed with a date a year ahead, as any sender may.
+  const wrapKey = pure.generateSecretKey()
+  const forged = pure.finalizeEvent(
+    { kind: 1059, created_at: now + year, tags: ahead.tags, content: ahead.content },
+    wrapKey
+  )
+  relay.inject(forged)
+  await settle()
+
+  const saved = carrier.toJSON()
+  t.ok(saved.since! <= now - 2 * 24 * 60 * 60, 'never later than now, less two days')
+  const next = new NostrCarrier(me.secret, { now: c.now, state: { since: now + year, seen: [] } })
+  next.attach(relay.url, relay.connect())
+  await settle()
+  const req = (relay.frames('REQ') as [string, string, any][]).at(-1)!
+  t.ok(req[2].since <= now - 2 * 24 * 60 * 60, 'nor does a saved one from the future')
+})
+
+test("a stranger's message over the limit comes in next run, once they're saved", async (t) => {
+  const c = clock(1_700_000_000_000)
+  const me = keys()
+  const relay = new FakeRelay()
+  const first = new NostrCarrier(me.secret, { now: c.now, strangerLimit: 0 })
+  first.attach(relay.url, relay.connect())
+  await settle()
+  const ana = keys()
+  relay.inject(nip17.wrapEvent(ana.secret, { publicKey: me.pub }, 'remember me'))
+  await settle()
+
+  const saved = JSON.parse(JSON.stringify(first.toJSON()))
+  const next = new NostrCarrier(me.secret, {
+    now: c.now,
+    known: (pub) => pub === ana.pub,
+    state: saved
+  })
+  const got: any[] = []
+  next.on('message', (m: any) => got.push(m.text))
+  next.attach(relay.url, relay.connect())
+  await settle()
+  t.alike(got, ['remember me'])
+})
+
+test('kept for next run: the wraps made since where it asks from, newest first', async (t) => {
+  const c = clock(1_700_000_000_000)
+  const me = keys()
+  const now = Math.floor(c.now() / 1000)
+  const carrier = new NostrCarrier(me.secret, {
+    now: c.now,
+    state: {
+      since: now - 200_000,
+      seen: [
+        ['old', now - 300_000],
+        ['b', now - 10],
+        ['a', now - 500]
+      ]
+    }
+  })
+  t.alike(carrier.toJSON().seen, [
+    ['b', now - 10],
+    ['a', now - 500]
+  ])
 })
 
 test('caps: carries data for the app', (t) => {

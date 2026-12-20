@@ -38,6 +38,15 @@ const BACKDATE = 2 * 24 * 60 * 60
 const MINUTE = 60_000
 // Wrap ids remembered to drop the copy every other relay sends.
 const REMEMBER = 10_000
+// Of those, kept between runs: relays resend two days' worth.
+const KEEP = 500
+
+// What the app saves between runs and hands back, as `toJSON()` gives it.
+export interface NostrState {
+  since: number | null
+  // Wrap ids, each with when it says it was made (seconds).
+  seen: [string, number][]
+}
 
 // The slice of a WebSocket the carrier uses: text frames out, frames in.
 // Events: data (string or bytes, one frame), close.
@@ -91,7 +100,10 @@ export default class NostrCarrier extends EventEmitter {
   _secret: Uint8Array
   _relays: Map<string, Relay>
   _pending: Map<string, Pending>
-  _ids: Set<string>
+  // Wraps taken, with when each says it was made (never later than now).
+  _ids: Map<string, number>
+  // Strangers' wraps over the limit this run: dropped, and not saved.
+  _dropped: Set<string>
   _since: number | null
   _senders: Map<string, number>
   _strangers: number[]
@@ -107,6 +119,9 @@ export default class NostrCarrier extends EventEmitter {
       strangerLimit?: number
       // Ask relays only for wraps from this time on (seconds).
       since?: number
+      // What the last run had, as `toJSON()` gave it: relays replay what
+      // they hold, and each wrap must still come in once.
+      state?: NostrState
     } = {}
   ) {
     super()
@@ -121,12 +136,29 @@ export default class NostrCarrier extends EventEmitter {
     this._secret = secret
     this._relays = new Map()
     this._pending = new Map()
-    this._ids = new Set()
-    this._since = opts.since ?? null
+    this._ids = new Map(opts.state?.seen)
+    this._dropped = new Set()
+    // A saved `since` never asks from later than two days ago, whatever
+    // the last run saw.
+    const saved = opts.state?.since ?? null
+    const latest = Math.floor(this.now() / 1000) - BACKDATE
+    this._since = opts.since ?? (saved === null ? null : Math.min(saved, latest))
     this._senders = new Map()
     this._strangers = []
     this._subId = 'dm'
     this._nextId = 1
+  }
+
+  // What to hand back next run: where to ask relays from, and the wraps
+  // already taken that they'll send again, those made since then (newest
+  // first, at most `KEEP`).
+  toJSON(): NostrState {
+    const since = this._since ?? -Infinity
+    const seen = [...this._ids]
+      .filter(([, at]) => at >= since)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, KEEP)
+    return { since: this._since, seen }
   }
 
   get state(): CarrierState {
@@ -308,9 +340,11 @@ export default class NostrCarrier extends EventEmitter {
 
   _event(event: unknown): void {
     if (!isWrap(event, this.publicKey)) return
-    if (this._ids.has(event.id)) return
+    if (this._ids.has(event.id) || this._dropped.has(event.id)) return
     if (!pure.verifyEvent(event)) return
-    this._remember(event.id)
+    // Its date is the sender's to pick: never later than now.
+    const at = Math.min(event.created_at, Math.floor(this.now() / 1000))
+    this._remember(event.id, at)
 
     let rumor
     try {
@@ -323,12 +357,17 @@ export default class NostrCarrier extends EventEmitter {
     const type = rumor.kind === DATA ? typeOf(rumor.tags) : undefined
     if (rumor.kind === DATA && type === null) return
 
-    if (this._since === null || event.created_at - BACKDATE > this._since) {
-      this._since = event.created_at - BACKDATE
+    const from = rumor.pubkey
+    // A stranger over the limit isn't kept as taken: if you save them,
+    // their message comes in at the next start.
+    if (!this.known(from) && !this._stranger()) {
+      this._ids.delete(event.id)
+      if (this._dropped.size >= REMEMBER) this._dropped.clear()
+      this._dropped.add(event.id)
+      return
     }
 
-    const from = rumor.pubkey
-    if (!this.known(from) && !this._stranger()) return
+    if (this._since === null || at - BACKDATE > this._since) this._since = at - BACKDATE
 
     this._senders.set(from, this.now())
     // The seal is signed by its sender's key, checked by unwrapEvent.
@@ -351,9 +390,9 @@ export default class NostrCarrier extends EventEmitter {
     return true
   }
 
-  _remember(id: string): void {
-    this._ids.add(id)
-    if (this._ids.size > REMEMBER) this._ids.delete(this._ids.values().next().value!)
+  _remember(id: string, at: number): void {
+    this._ids.set(id, at)
+    if (this._ids.size > REMEMBER) this._ids.delete(this._ids.keys().next().value!)
   }
 
   _onclose(relay: Relay): void {
