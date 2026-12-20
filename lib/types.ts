@@ -142,7 +142,14 @@ export interface Carrier extends EventEmitter {
   reaches(peer: Peer): Reach
   send(peer: Peer, out: Outgoing): Sent
   peers(): Seen[]
+  // A question for the network the carrier is on, where it has any: IRC
+  // answers `whois`. Never rejects: what went wrong is in the answer.
+  query?(name: string, arg: string): Promise<Answer>
 }
+
+// An answer to a query: the network's, or why there's none, as a reason
+// like a failed send's.
+export type Answer = { ok: true; value: unknown } | { ok: false; reason: string }
 
 // The slice of a bare-meshtastic Client the LoRa carrier uses.
 export interface Radio extends EventEmitter {
@@ -184,12 +191,14 @@ export interface Heard {
 
 // The slice of an IRC client the IRC carrier uses. Events: ready,
 // names (channel, nicks), join ({ nick, channel }), part ({ nick, channel }),
-// quit ({ nick }), rename ({ from, to }), message (IrcMessage), close.
+// quit ({ nick }), rename ({ from, to }), message (IrcMessage), close, and
+// whois (nick, info or null for no such nick), the answer to `whois`.
 export interface Irc extends EventEmitter {
   readonly ready: boolean
   readonly nick: string
   privmsg(target: string, text: string): void
   action(target: string, text: string): void
+  whois?(nick: string): void
 }
 
 export interface IrcMessage {

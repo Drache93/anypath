@@ -369,3 +369,142 @@ test('restarted, it takes the newest state before `start`', async (t) => {
   t.is(restarted.state, pi.carrier.state)
   t.not(restarted.state, 'on', 'on, then off: off')
 })
+
+test('a question for the other device’s carrier is answered through its core', async (t) => {
+  const { pi, phoneRemote, piRecorder } = pair()
+  pi.irc.welcome()
+  await piRecorder.flushed()
+  await phoneRemote.update()
+
+  const answer = phoneRemote.query('whois', 'ana')
+  await phoneRemote.flushed()
+  await settle()
+  t.alike(pi.irc.lines, ['WHOIS ana'], 'asked by the device holding the carrier')
+  pi.irc.emit('whois', 'ana', { nick: 'ana', host: 'x.irc' })
+  await piRecorder.flushed()
+  await settle()
+  t.alike(await answer, { ok: true, value: { nick: 'ana', host: 'x.irc' } })
+})
+
+test('a question with no carrier to ask is answered as such', async (t) => {
+  const { pi, phone, piRecorder } = pair()
+  pi.irc.welcome()
+  await phone.outbox.append({
+    from: 'phone',
+    id: 1,
+    at: 1000,
+    via: 'lora',
+    query: 'whois',
+    arg: 'ana'
+  } as any)
+  await settle()
+  await piRecorder.flushed()
+  const answers = (await records(pi.history)).filter((r) => r.type === 'answer') as any[]
+  t.alike(
+    answers.map((r) => [r.ask, r.answer]),
+    [
+      [
+        { from: 'phone', id: 1 },
+        { ok: false, reason: 'NO_CARRIER' }
+      ]
+    ]
+  )
+})
+
+test('a question for a device that can’t be reached isn’t asked', async (t) => {
+  const { phone, phoneRemote } = pair()
+  t.alike(await phoneRemote.query('whois', 'ana'), { ok: false, reason: 'OFFLINE' })
+  t.is(phone.outbox.length, 0)
+})
+
+test('a question never answered times out', async (t) => {
+  const c = clock()
+  const history = new FakeLog<Record>()
+  const outbox = new FakeLog<Ask>()
+  const remote = new RemoteCarrier('irc via pi', 'irc', history, outbox, {
+    self: 'phone',
+    caps: new IrcCarrier().caps,
+    now: c.now,
+    timeout: 20
+  })
+  await history.append({
+    type: 'carrier',
+    at: 1000,
+    via: 'irc',
+    state: 'on',
+    caps: remote.caps,
+    peers: []
+  })
+  await remote.update()
+  t.alike(await remote.query('whois', 'ana'), { ok: false, reason: 'TIMEOUT' })
+})
+
+test('a record of a kind it doesn’t know is passed over', async (t) => {
+  const { pi, phoneRemote, piRecorder } = pair()
+  pi.irc.welcome()
+  await piRecorder.flushed()
+  await pi.history.append({ type: 'later', at: 1 } as any)
+  await phoneRemote.update()
+  t.is(phoneRemote.state, 'on')
+  t.is(phoneRemote.read, pi.history.length)
+})
+
+test('a question whose carrier fails is answered as failed, and asks go on', async (t) => {
+  const { pi, phone, piRecorder } = pair()
+  pi.irc.welcome()
+  pi.carrier.query = () => {
+    throw new Error('boom')
+  }
+  await phone.outbox.append({
+    from: 'phone',
+    id: 1,
+    at: 1000,
+    via: 'irc',
+    query: 'whois',
+    arg: 'ana'
+  } as any)
+  await settle()
+  pi.carrier.query = () => Promise.reject(new Error('later boom'))
+  await phone.outbox.append({
+    from: 'phone',
+    id: 2,
+    at: 1000,
+    via: 'irc',
+    query: 'whois',
+    arg: 'ana'
+  } as any)
+  await settle()
+  await piRecorder.flushed()
+  const answers = (await records(pi.history)).filter((r) => r.type === 'answer') as any[]
+  t.alike(
+    answers.map((r) => r.answer),
+    [
+      { ok: false, reason: 'FAILED' },
+      { ok: false, reason: 'FAILED' }
+    ]
+  )
+})
+
+test('a question asked long ago is skipped: nobody waits for its answer', async (t) => {
+  const { c, pi, phone, piRecorder } = pair()
+  pi.irc.welcome()
+  const at = c.now()
+  c.tick(10 * 60_000)
+  await phone.outbox.append({
+    from: 'phone',
+    id: 1,
+    at,
+    via: 'irc',
+    query: 'whois',
+    arg: 'ana'
+  } as any)
+  await settle()
+  await piRecorder.flushed()
+  t.alike(
+    pi.irc.lines.filter((l) => l.startsWith('WHOIS')),
+    [],
+    'not asked'
+  )
+  const answers = (await records(pi.history)).filter((r) => r.type === 'answer')
+  t.is(answers.length, 0, 'and nothing written for good')
+})

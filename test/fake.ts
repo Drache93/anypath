@@ -162,6 +162,10 @@ export class FakeIrc extends EventEmitter {
   action(target: string, text: string): void {
     this.privmsg(target, '\x01ACTION ' + text + '\x01')
   }
+
+  whois(nick: string): void {
+    this.lines.push('WHOIS ' + nick)
+  }
 }
 
 // A Hypercore stand-in with JSON values, as history cores and outboxes use:

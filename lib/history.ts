@@ -1,6 +1,6 @@
 import EventEmitter from 'bare-events'
 import type AnyPath from '../index.ts'
-import type { CarrierState, Caps, Incoming, Peer, Seen, Sent } from './types.ts'
+import type { Answer, CarrierState, Caps, Incoming, Peer, Seen, Sent } from './types.ts'
 
 // The slice of a Hypercore with JSON values that history is kept in: the
 // app opens the core, from the Corestore it already has, and replicates it.
@@ -24,6 +24,20 @@ export interface Ask {
   action?: string
 }
 
+// A question another device asked of a carrier this one holds (IRC's
+// `whois`), in the same outbox as sends. Shaped so a device too old to know
+// it skips it rather than sending anything.
+export interface Query {
+  from: string
+  id: number
+  // When it was asked: one read much later has nobody waiting, so it's
+  // skipped (`stale`).
+  at: number
+  via: string
+  query: string
+  arg: string
+}
+
 // What a device's carriers did, in order, each dated.
 export type Record =
   | { type: 'message'; at: number; message: Incoming }
@@ -32,6 +46,8 @@ export type Record =
   // A carrier's state, caps and who it sees, whenever they change (at most
   // once per `every`).
   | { type: 'carrier'; at: number; via: string; state: CarrierState; caps: Caps; peers: Seen[] }
+  // The answer to another device's query.
+  | { type: 'answer'; at: number; ask: { from: string; id: number }; answer: Answer }
 
 // On every device: every message its own carriers bring in, every send and
 // how it went, and every change in a carrier, appended to `log`, its own
@@ -56,6 +72,9 @@ export class Recorder extends EventEmitter {
   log: Log<Record>
   now: () => number
   every: number
+  // A question older than this (or dated this far ahead, by a clock that's
+  // off) is skipped. Wide, as devices' clocks differ.
+  stale: number
 
   _asks: WeakMap<Sent, { from: string; id: number }>
   _tail: Promise<unknown>
@@ -65,12 +84,17 @@ export class Recorder extends EventEmitter {
   _off: (() => void)[]
   _at: number
 
-  constructor(paths: AnyPath, log: Log<Record>, opts: { now?: () => number; every?: number } = {}) {
+  constructor(
+    paths: AnyPath,
+    log: Log<Record>,
+    opts: { now?: () => number; every?: number; stale?: number } = {}
+  ) {
     super()
     this.paths = paths
     this.log = log
     this.now = opts.now ?? Date.now
     this.every = opts.every ?? 15_000
+    this.stale = opts.stale ?? 5 * 60_000
 
     this._asks = new WeakMap()
     this._tail = Promise.resolve()
@@ -96,7 +120,7 @@ export class Recorder extends EventEmitter {
   // Do what a device asks in its outbox, from `done`, now and as it grows.
   // `device` is whose outbox it is: an ask saying it's from anyone else is
   // taken as from `device`, so no device can stand in for another.
-  follow(outbox: Log<Ask>, device: string, done = 0): void {
+  follow(outbox: Log<Ask | Query>, device: string, done = 0): void {
     let reading = false
     const read = async () => {
       if (reading) return
@@ -106,6 +130,7 @@ export class Recorder extends EventEmitter {
         if (this._closed) break
         done++
         if (valid(ask)) this._ask({ ...ask, from: device })
+        else if (validQuery(ask)) this._query({ ...ask, from: device })
         this.emit('done', device, done)
       }
       reading = false
@@ -153,6 +178,24 @@ export class Recorder extends EventEmitter {
     const sent = carrier.send(peer, out)
     this._asks.set(sent, who)
     this._sent(sent)
+  }
+
+  // Asked, unless it's stale; a carrier that throws or rejects is an answer
+  // too, never an error left unhandled.
+  async _query(query: Query): Promise<void> {
+    if (Math.abs(this.now() - query.at) > this.stale) return
+    const carrier = this.paths.get(query.via)
+    const ask = { from: query.from, id: query.id }
+    let answer: Answer
+    try {
+      answer =
+        carrier?.query === undefined
+          ? { ok: false, reason: 'NO_CARRIER' }
+          : await carrier.query(query.query, query.arg)
+    } catch {
+      answer = { ok: false, reason: 'FAILED' }
+    }
+    if (!this._closed) this._append({ type: 'answer', at: this.now(), ask, answer })
   }
 
   _sent(sent: Sent): void {
@@ -214,9 +257,11 @@ export class RemoteCarrier extends EventEmitter {
   name: string
   network: string
   history: Log<Record>
-  outbox: Log<Ask>
+  outbox: Log<Ask | Query>
   self: string
   now: () => number
+  // How long to wait for the other device to answer a query.
+  timeout: number
   state: CarrierState
   caps: Caps
   read: number
@@ -226,6 +271,7 @@ export class RemoteCarrier extends EventEmitter {
 
   _peers: { at: number; seen: Seen[] }
   _sent: Map<number, Sent>
+  _queries: Map<number, (answer: Answer) => void>
   _next: number
   _reading: boolean
   _resumed: boolean
@@ -236,13 +282,14 @@ export class RemoteCarrier extends EventEmitter {
     name: string,
     network: string,
     history: Log<Record>,
-    outbox: Log<Ask>,
+    outbox: Log<Ask | Query>,
     opts: {
       self: string
       caps: Caps
       start?: number
       now?: () => number
       reachable?: () => boolean
+      timeout?: number
     }
   ) {
     super()
@@ -252,6 +299,7 @@ export class RemoteCarrier extends EventEmitter {
     this.outbox = outbox
     this.self = opts.self
     this.now = opts.now ?? Date.now
+    this.timeout = opts.timeout ?? 30_000
     this.state = 'off'
     this.caps = opts.caps
     this.read = opts.start ?? 0
@@ -259,6 +307,7 @@ export class RemoteCarrier extends EventEmitter {
 
     this._peers = { at: 0, seen: [] }
     this._sent = new Map()
+    this._queries = new Map()
     // Ids carry on from the clock, so ones from an earlier run aren't reused.
     this._next = this.now()
     this._reading = false
@@ -307,6 +356,32 @@ export class RemoteCarrier extends EventEmitter {
     if (out.action !== undefined) ask.action = out.action
     this._tail = this._tail.then(() => this.outbox.append(ask))
     return sent
+  }
+
+  // Asked of the carrier on the other device, through this one's outbox,
+  // and answered through its history: only while it can be reached, as a
+  // question asked later has nobody waiting for the answer.
+  query(name: string, arg: string): Promise<Answer> {
+    if (!this.live()) return Promise.resolve({ ok: false, reason: 'OFFLINE' })
+    const id = this._next++
+    const query: Query = {
+      from: this.self,
+      id,
+      at: this.now(),
+      via: this.network,
+      query: name,
+      arg
+    }
+    this._tail = this._tail.then(() => this.outbox.append(query))
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => answered({ ok: false, reason: 'TIMEOUT' }), this.timeout)
+      const answered = (answer: Answer) => {
+        clearTimeout(timer)
+        this._queries.delete(id)
+        resolve(answer)
+      }
+      this._queries.set(id, answered)
+    })
   }
 
   peers(): Seen[] {
@@ -359,7 +434,9 @@ export class RemoteCarrier extends EventEmitter {
       this.caps = { ...record.caps, proves: record.caps.proves ?? null, data: false }
       this._peers = { at: record.at, seen: record.peers }
       this.emit('update')
-    } else if (record.ask !== null && record.ask.from === this.self) {
+    } else if (record.type === 'answer') {
+      if (record.ask.from === this.self) this._queries.get(record.ask.id)?.(record.answer)
+    } else if (record.type === 'sent' && record.ask !== null && record.ask.from === this.self) {
       const sent = this._sent.get(record.ask.id)
       if (sent === undefined) return
       sent.state = record.sent.state
@@ -375,6 +452,18 @@ export class RemoteCarrier extends EventEmitter {
 
 // An ask, as it comes out of another device's outbox: checked before it's
 // done, and capped, as a carrier's own sends are.
+function validQuery(query: any): query is Query {
+  return (
+    Number.isInteger(query?.id) &&
+    typeof query.at === 'number' &&
+    typeof query.via === 'string' &&
+    typeof query.query === 'string' &&
+    typeof query.arg === 'string' &&
+    query.query.length <= 64 &&
+    query.arg.length <= 512
+  )
+}
+
 function valid(ask: any): ask is Ask {
   return (
     Number.isInteger(ask?.id) &&

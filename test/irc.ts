@@ -226,3 +226,42 @@ test('who is where is an update', (t) => {
   irc.emit('part', { nick: 'petko', channel: '#hills' })
   irc.emit('message', { from: 'petko', to: 'dom', text: 'hi', direct: true })
 })
+
+test('whois: asked of the server, answered when it answers, whatever the case', async (t) => {
+  const { irc, carrier } = on()
+  const answer = carrier.query('whois', 'Ana')
+  t.alike(irc.lines, ['WHOIS Ana'])
+  irc.emit('whois', 'bo', { nick: 'bo' })
+  irc.emit('whois', 'ana', { nick: 'ana', host: 'x.irc' })
+  t.alike(await answer, { ok: true, value: { nick: 'ana', host: 'x.irc' } })
+})
+
+test('whois: no such nick is an answer too', async (t) => {
+  const { irc, carrier } = on()
+  const answer = carrier.query('whois', 'ghost')
+  irc.emit('whois', 'ghost', null)
+  t.alike(await answer, { ok: true, value: null })
+})
+
+test('whois: not while logged out, and nothing else is asked', async (t) => {
+  const { carrier } = setup()
+  t.alike(await carrier.query('whois', 'ana'), { ok: false, reason: 'IRC_OFFLINE' })
+  const { carrier: up } = on()
+  t.alike(await up.query('list', ''), { ok: false, reason: 'UNKNOWN_QUERY' })
+})
+
+test('whois: a server that never answers times out', async (t) => {
+  const carrier = new IrcCarrier({ timeout: 20 })
+  const irc = new FakeIrc('dom')
+  carrier.attach(irc)
+  irc.welcome()
+  t.alike(await carrier.query('whois', 'ana'), { ok: false, reason: 'TIMEOUT' })
+})
+
+test('whois: only a nick is asked, never another line', async (t) => {
+  const { irc, carrier } = on()
+  t.alike(await carrier.query('whois', 'ana\r\nQUIT'), { ok: false, reason: 'BAD_QUERY' })
+  t.alike(await carrier.query('whois', 'ana bo'), { ok: false, reason: 'BAD_QUERY' })
+  t.alike(await carrier.query('whois', ''), { ok: false, reason: 'BAD_QUERY' })
+  t.alike(irc.lines, [])
+})
