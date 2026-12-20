@@ -28,6 +28,9 @@ export interface Core extends EventEmitter {
 export interface LogKeys {
   key: string
   encryption: string
+  // Written by another device of yours: it carries your messages, but its
+  // answers don't make them delivered.
+  own?: boolean
 }
 
 // A conversation: the logs the others in it write, one per device, as you
@@ -88,8 +91,11 @@ interface Read {
 interface Reader {
   core: Core
   key: string
+  own: boolean
   running: boolean
   again: boolean
+  // A read again later, after a block that didn't come.
+  retry: ReturnType<typeof setTimeout> | null
 }
 
 interface Conversation {
@@ -112,6 +118,7 @@ interface Connection extends EventEmitter {
 
 // The replicating peer a block was uploaded to.
 interface Uploaded {
+  stream?: unknown
   remotePublicKey?: Uint8Array
 }
 
@@ -155,6 +162,9 @@ export default class LogCarrier extends EventEmitter {
   _conversations: Map<string, Conversation>
   // Connections by the key of the device at the other end.
   _connections: Map<string, Set<Connection>>
+  // The device each connection was added for, which may not be the key
+  // its handshake used.
+  _devices: WeakMap<object, string>
   _state: LogState
   // Sent messages by conversation and index in your log.
   _pending: Map<string, Sent>
@@ -187,6 +197,7 @@ export default class LogCarrier extends EventEmitter {
     this._secret = secret
     this._conversations = new Map()
     this._connections = new Map()
+    this._devices = new WeakMap()
     const state = opts.state
     this._state = {
       positions: { ...state?.positions },
@@ -261,6 +272,7 @@ export default class LogCarrier extends EventEmitter {
     }
     this._conversations.delete(id)
     if (conversation.timer !== null) clearTimeout(conversation.timer)
+    for (const reader of conversation.theirs.values()) stopRetry(reader)
     const cores = [conversation.mine, ...[...conversation.theirs.values()].map((r) => r.core)]
     for (const key of conversation.theirs.keys()) delete this._state.positions[key]
     delete this._state.answered[id]
@@ -302,6 +314,7 @@ export default class LogCarrier extends EventEmitter {
     const conns = this._connections.get(device) ?? new Set()
     conns.add(conn)
     this._connections.set(device, conns)
+    this._devices.set(conn, device)
     for (const conversation of this._conversations.values()) {
       if (conversation.devices.has(device) || conversation.own.has(device)) {
         this._replicate(conversation, conn)
@@ -380,6 +393,7 @@ export default class LogCarrier extends EventEmitter {
       if (conversation.timer !== null) clearTimeout(conversation.timer)
       closing.push(conversation.tail.catch(noop).then(() => conversation.mine.close().catch(noop)))
       for (const reader of conversation.theirs.values()) {
+        stopRetry(reader)
         closing.push(reader.core.close().catch(noop))
       }
     }
@@ -409,9 +423,11 @@ export default class LogCarrier extends EventEmitter {
       const { length } = await mine.append(block)
       this._state.written[id] = length
       for (const read of seen) conversation.told.set(b4a.toString(read.key, 'hex'), read.length)
-      if (sent === null) return
-      this._pending.set(id + ':' + (length - 1), sent)
-      this._state.sent[id] = [...(this._state.sent[id] ?? []), [length - 1, sent.id]]
+      if (sent !== null) {
+        this._pending.set(id + ':' + (length - 1), sent)
+        this._state.sent[id] = [...(this._state.sent[id] ?? []), [length - 1, sent.id]]
+      }
+      this.emit('update')
     }
     conversation.tail = conversation.tail.then(write).catch((err: Error) => {
       if (sent === null) return
@@ -450,12 +466,21 @@ export default class LogCarrier extends EventEmitter {
       key: b4a.from(log.key, 'hex'),
       encryption: { key: b4a.from(log.encryption, 'hex') }
     })
-    const reader: Reader = { core, key: log.key, running: false, again: false }
+    const reader: Reader = {
+      core,
+      key: log.key,
+      own: log.own === true,
+      running: false,
+      again: false,
+      retry: null
+    }
     core.on('append', () => this._read(id, reader))
+    core.on('peer-add', () => this._read(id, reader))
     core
       .ready()
       .then(() => {
-        core.download({ start: this._state.positions[log.key] ?? 0, end: -1 })
+        // No further than it will be read.
+        core.download({ start: this._state.positions[log.key] ?? 0, end: this.maxEntries })
         return this._read(id, reader)
       })
       .catch(noop)
@@ -463,14 +488,16 @@ export default class LogCarrier extends EventEmitter {
   }
 
   // One reader per log, in order. A position moves on only once its entry
-  // was read: a block that won't come stops the reading until the next
-  // append, and only a block that doesn't decode is passed over.
+  // was read: a block that won't come is tried again a while later, or
+  // sooner on the next append or peer, and only a block that doesn't decode
+  // is passed over.
   async _read(id: string, reader: Reader): Promise<void> {
     if (reader.running) {
       reader.again = true
       return
     }
     reader.running = true
+    stopRetry(reader)
     const { core, key } = reader
     let read = false
     try {
@@ -485,6 +512,10 @@ export default class LogCarrier extends EventEmitter {
         try {
           block = await core.get(index, { timeout: this.timeout })
         } catch {
+          reader.retry = setTimeout(() => {
+            reader.retry = null
+            this._read(id, reader)
+          }, this.timeout)
           break
         }
         if (this._conversations.get(id)?.theirs.get(key) !== reader) break
@@ -495,7 +526,7 @@ export default class LogCarrier extends EventEmitter {
         } catch {
           continue
         }
-        this._answered(id, entry.seen)
+        if (!reader.own) this._answered(id, entry.seen)
         if (entry.text === '') continue
         read = true
         const msg: Incoming = {
@@ -512,7 +543,10 @@ export default class LogCarrier extends EventEmitter {
     } finally {
       reader.running = false
     }
-    if (read) this._answer(id)
+    if (read) {
+      this._answer(id)
+      this.emit('update')
+    }
     if (reader.again) {
       reader.again = false
       return this._read(id, reader)
@@ -539,29 +573,39 @@ export default class LogCarrier extends EventEmitter {
     }
   }
 
+  // An answer that read your log up to `length`: everything before it.
   _delivered(id: string, length: number): void {
     if (length > (this._state.answered[id] ?? 0)) this._state.answered[id] = length
+    this._deliver(id, (index) => index < length)
+  }
+
+  _deliver(id: string, done: (index: number) => boolean): void {
     const list = this._state.sent[id] ?? []
     for (const [index] of list) {
-      if (index >= length) continue
+      if (!done(index)) continue
       const sent = this._pending.get(id + ':' + index)
       this._pending.delete(id + ':' + index)
       if (sent === undefined) continue
       sent.state = 'delivered'
       this.emit('sent', sent)
     }
-    const left = list.filter(([index]) => index >= length)
+    const left = list.filter(([index]) => !done(index))
+    if (left.length === list.length) return
     if (left.length > 0) this._state.sent[id] = left
     else delete this._state.sent[id]
+    this.emit('update')
   }
 
+  // A block of yours went to a device: one of theirs has that message.
   _onupload(id: string, index: number, peer: Uploaded): void {
     const sent = this._pending.get(id + ':' + index)
     const conversation = this._conversations.get(id)
     if (sent === undefined || conversation === undefined) return
-    const device = peer.remotePublicKey ? b4a.toString(peer.remotePublicKey, 'hex') : null
+    const device =
+      (peer.stream ? this._devices.get(peer.stream as object) : undefined) ??
+      (peer.remotePublicKey ? b4a.toString(peer.remotePublicKey, 'hex') : null)
     if (device !== null && conversation.devices.has(device)) {
-      this._delivered(id, index + 1)
+      this._deliver(id, (i) => i === index)
     } else if (sent.state === 'sending') {
       sent.state = 'relayed'
       this.emit('sent', sent)
@@ -593,6 +637,12 @@ export default class LogCarrier extends EventEmitter {
 // never change.
 export function logKey(secret: Uint8Array, id: string): Uint8Array {
   return blake2b(b4a.concat([b4a.from('anypath log\n'), secret, b4a.from(id)]), { dkLen: 32 })
+}
+
+function stopRetry(reader: Reader): void {
+  if (reader.retry === null) return
+  clearTimeout(reader.retry)
+  reader.retry = null
 }
 
 function name(id: string): string {

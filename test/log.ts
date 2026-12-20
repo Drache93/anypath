@@ -7,11 +7,11 @@ import { FakeStore, FakeCore } from './fake.ts'
 import type { Incoming, Sent } from '../lib/types.ts'
 
 // One device: its own store, secret and key pair, and a log carrier.
-async function device(t: any, name: string) {
+async function device(t: any, name: string, opts = {}) {
   const store = new Corestore(await t.tmp())
   t.teardown(() => store.close())
   const keyPair = NoiseSecretStream.keyPair()
-  const carrier = new LogCarrier(store, b4a.alloc(32, name), { name: 'p2p', answer: 10 })
+  const carrier = new LogCarrier(store, b4a.alloc(32, name), { name: 'p2p', answer: 10, ...opts })
   return { store, keyPair, carrier, key: b4a.toString(keyPair.publicKey, 'hex') }
 }
 
@@ -286,9 +286,10 @@ test("a stranger's link carries none of your logs, even if they know the keys", 
   hangUp()
 })
 
-test('a link whose device the app proved carries the logs of that device', async (t) => {
-  const a = await device(t, 'a')
-  const b = await device(t, 'b')
+test('a link whose device the app proved carries its logs, and its having them is delivered', async (t) => {
+  // No answers in time: delivered can only come from the upload.
+  const a = await device(t, 'a', { answer: 60_000 })
+  const b = await device(t, 'b', { answer: 60_000 })
   await meet(a, b)
   // The link's own keys are fresh each time; the app proved who is behind it.
   const x = new NoiseSecretStream(true, null)
@@ -300,8 +301,11 @@ test('a link whose device the app proved carries the logs of that device', async
   b.carrier.add(y as never, a.keyPair.publicKey)
 
   const arrived: Promise<Incoming> = next(b.carrier, 'message')
-  a.carrier.send(to('b'), { text: 'fresh keys' })
+  const delivered: Promise<Sent> = next(a.carrier, 'sent', (s) => s.state === 'delivered')
+  const sent = a.carrier.send(to('b'), { text: 'fresh keys' })
   t.is((await arrived).text, 'fresh keys')
+  t.is((await delivered).id, sent.id)
+  await Promise.all([a.carrier.close(), b.carrier.close()])
   x.destroy()
   y.destroy()
 })
@@ -495,4 +499,32 @@ test('prune after a restart finds what an earlier run started', async (t) => {
   await again.prune([])
   t.ok(core(cores, meeting.key).purged)
   t.alike(again.toJSON().written, {})
+})
+
+test('a block that will not come is tried again a while later', async (t) => {
+  const { a, b, cores } = fakes({ timeout: 20 })
+  const { mineA } = await pair(a, b)
+  core(cores, mineA.key).failGets = 1
+  const arrived: Promise<Incoming> = next(b, 'message')
+  a.send(fake('b'), { text: 'only one' })
+  t.is((await arrived).text, 'only one', 'with nothing appended after it')
+  await Promise.all([a.close(), b.close()])
+})
+
+test("your other device's answer is not delivered", async (t) => {
+  const cores = new Map<string, FakeCore>()
+  const phone = new LogCarrier(new FakeStore('phone', cores), b4a.alloc(32, 'p'), { answer: 10 })
+  const laptop = new LogCarrier(new FakeStore('laptop', cores), b4a.alloc(32, 'l'), { answer: 10 })
+  phone.follow('chat', { logs: [], devices: ['ff'] })
+  laptop.follow('chat', { logs: [], devices: ['ff'] })
+  const [p, l] = await Promise.all([phone.mine('chat'), laptop.mine('chat')])
+  phone.follow('chat', { logs: [{ ...l, own: true }], devices: ['ff'], own: ['ll'] })
+  laptop.follow('chat', { logs: [{ ...p, own: true }], devices: ['ff'], own: ['pp'] })
+
+  const answered = next(laptop, 'update', () => core(cores, l.key).length > 0)
+  const sent = phone.send(fake('chat'), { text: 'mine' })
+  await answered
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  t.is(sent.state, 'sending', 'your laptop has it, the friend may not')
+  await Promise.all([phone.close(), laptop.close()])
 })
