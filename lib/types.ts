@@ -88,6 +88,9 @@ export interface Incoming {
   // The carrier's own name for it, the same however often it arrives,
   // where it has one (lib/log.ts: the log and index).
   id?: string
+  // Said before we were listening, and passed on now: what a relay replays
+  // from the last hour when a channel is followed.
+  old?: boolean
   // What proved who sent it, where something did: the key that signed it or
   // that only the sender could write with, or the account the server says
   // sent it. Absent when the carrier can't tell: the name is only a claim.

@@ -17,7 +17,7 @@ function seed(byte = 1) {
   return b4a.alloc(32, byte)
 }
 
-async function setup(opts: { nick?: string; limit?: number } = {}) {
+async function setup(opts: { nick?: string; limit?: number; each?: number } = {}) {
   const c = clock(1_700_000_000_000)
   const relay = new FakeRelay()
   const carrier = new GeoCarrier(seed(), { now: c.now, ...opts })
@@ -204,7 +204,24 @@ test('our own messages, cells not followed, bad signatures and other kinds stay 
   t.is(got.length, 0)
 })
 
-test('only so many messages a minute come in from each cell', async (t) => {
+test('only so many messages a minute come in from each sender', async (t) => {
+  const { c, relay, carrier } = await setup({ each: 2 })
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m.text))
+
+  const spammer = pure.generateSecretKey()
+  for (const text of ['1', '2', '3', '4']) relay.inject(said(text, { secret: spammer }))
+  relay.inject(said('maria'))
+  await settle()
+  t.alike(got, ['1', '2', 'maria'], "one sender's flood doesn't drown anyone else")
+
+  c.tick(60_001)
+  relay.inject(said('5', { secret: spammer }))
+  await settle()
+  t.alike(got, ['1', '2', 'maria', '5'])
+})
+
+test('and so many from each cell, however many senders', async (t) => {
   const { c, relay, carrier } = await setup({ limit: 2 })
   const got: any[] = []
   carrier.on('message', (m: any) => got.push(m.text))
@@ -217,6 +234,42 @@ test('only so many messages a minute come in from each cell', async (t) => {
   relay.inject(said('4'))
   await settle()
   t.alike(got, ['1', '2', '4'])
+})
+
+test('what a relay replays from before we followed is marked old', async (t) => {
+  const c = clock(1_700_000_000_000)
+  const relay = new FakeRelay()
+  const carrier = new GeoCarrier(seed(), { now: c.now })
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push([m.text, m.old === true]))
+  const spammer = pure.generateSecretKey()
+
+  carrier.follow(SOFIA)
+  const socket = relay.connect()
+  // Arrives before the relay says it's caught up: from its last hour.
+  for (let i = 0; i < 12; i++) {
+    socket.raw(JSON.stringify(['EVENT', 'geo', said('then ' + i, { secret: spammer })]))
+  }
+  carrier.attach(relay.url, socket)
+  await settle()
+  relay.inject(said('now'))
+  await settle()
+
+  t.is(got.length, 13, "an hour of one sender's lines isn't held to a minute's limit")
+  t.ok(
+    got.slice(0, 12).every(([, old]) => old),
+    'replayed'
+  )
+  t.alike(got[12], ['now', false])
+
+  // Following another cell asks again, and its replay is old too.
+  socket.raw(JSON.stringify(['EVENT', 'geo', said('there', { cell: 'sx8d' })]))
+  carrier.follow('sx8d')
+  await settle()
+  t.alike(got.at(-1), ['there', true])
+  relay.inject(said('live', { cell: 'sx8d' }))
+  await settle()
+  t.alike(got.at(-1), ['live', false])
 })
 
 test('presence: announced only in region, province and city cells, and counted coming in', async (t) => {
@@ -381,7 +434,7 @@ test('activity is kept while a cell is followed or watched, and dropped after', 
 })
 
 test('a cell counts at most a thousand people and messages', async (t) => {
-  const { relay, carrier } = await setup({ limit: 2000 })
+  const { relay, carrier } = await setup({ limit: 2000, each: 2000 })
   carrier.watch(['sx2wn'])
   for (let i = 0; i < 1010; i++) relay.inject(said(String(i), { cell: 'sx2wn' }))
   await settle()

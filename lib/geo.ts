@@ -51,6 +51,9 @@ interface Relay {
   on: boolean
   authId: string | null
   waiting: Set<string>
+  // Between asking for the cells and the relay saying it's caught up: what
+  // comes in then is from before, replayed.
+  replaying: boolean
   off: () => void
 }
 
@@ -92,18 +95,21 @@ interface Someone {
 // listens on the relays nearest a cell (`closest` in `./geohash.ts`); attach
 // those to meet its users.
 //
-// Coming in, each cell takes `limit` messages a minute; the rest are
-// dropped. `announce` sends presence to the region, province and city cells
+// Coming in, each sender gets `each` messages a minute and each cell
+// `limit`; the rest are dropped. What a relay replays from the last hour
+// when we follow a cell comes in marked `old`, and isn't held to a
+// sender's limit, since it was said over an hour. `announce` sends presence to the region, province and city cells
 // followed; the app calls it now and then (Bitchat does every minute or so).
 //
-// Events: update, sent (Sent), message (Incoming with `to`, the cell, and
-// `name`, their nickname).
+// Events: update, sent (Sent), message (Incoming with `to`, the cell,
+// `name`, their nickname, and `old` when replayed).
 export default class GeoCarrier extends EventEmitter {
   name: string
   caps: Caps
   now: () => number
   nick: string | null
   limit: number
+  each: number
 
   _seed: Uint8Array
   // A one-off key for relay auth, tied to nothing else.
@@ -118,12 +124,19 @@ export default class GeoCarrier extends EventEmitter {
   _ids: Set<string>
   _seen: Map<string, Someone>
   _counts: Map<string, number[]>
+  _senders: Map<string, number[]>
   _subId: string
   _nextId: number
 
   constructor(
     seed: Uint8Array,
-    opts: { name?: string; now?: () => number; nick?: string | null; limit?: number } = {}
+    opts: {
+      name?: string
+      now?: () => number
+      nick?: string | null
+      limit?: number
+      each?: number
+    } = {}
   ) {
     super()
 
@@ -131,7 +144,8 @@ export default class GeoCarrier extends EventEmitter {
     this.caps = CAPS
     this.now = opts.now ?? Date.now
     this.nick = opts.nick ?? null
-    this.limit = opts.limit ?? 30
+    this.limit = opts.limit ?? 300
+    this.each = opts.each ?? 10
 
     this._seed = seed
     this._auth = pure.generateSecretKey()
@@ -145,6 +159,7 @@ export default class GeoCarrier extends EventEmitter {
     this._ids = new Set()
     this._seen = new Map()
     this._counts = new Map()
+    this._senders = new Map()
     this._subId = 'geo'
     this._nextId = 1
   }
@@ -211,7 +226,15 @@ export default class GeoCarrier extends EventEmitter {
   attach(url: string, socket: Socket): void {
     this.detach(url)
 
-    const relay: Relay = { url, socket, on: false, authId: null, waiting: new Set(), off: () => {} }
+    const relay: Relay = {
+      url,
+      socket,
+      on: false,
+      authId: null,
+      waiting: new Set(),
+      replaying: false,
+      off: () => {}
+    }
     const ondata = (data: any) => this._ondata(relay, data)
     const onclose = () => this._onclose(relay)
     socket.on('data', ondata)
@@ -337,6 +360,7 @@ export default class GeoCarrier extends EventEmitter {
       '#g': [...cells],
       since: Math.floor(this.now() / 1000) - LOOKBACK
     }
+    relay.replaying = true
     relay.socket.write(JSON.stringify(['REQ', this._subId, filter]))
   }
 
@@ -356,7 +380,7 @@ export default class GeoCarrier extends EventEmitter {
     if (type === 'AUTH' && typeof a === 'string') this._answerAuth(relay, a)
     else if (type === 'OK' && typeof a === 'string') this._ok(relay, a, b === true, String(c ?? ''))
     else if (type === 'EOSE' && a === this._subId) this._served(relay)
-    else if (type === 'EVENT' && a === this._subId) this._event(b)
+    else if (type === 'EVENT' && a === this._subId) this._event(b, relay.replaying)
   }
 
   _answerAuth(relay: Relay, challenge: string): void {
@@ -394,12 +418,13 @@ export default class GeoCarrier extends EventEmitter {
   }
 
   _served(relay: Relay): void {
+    relay.replaying = false
     if (relay.on) return
     relay.on = true
     this.emit('update')
   }
 
-  _event(event: unknown): void {
+  _event(event: unknown, old: boolean): void {
     if (!isEvent(event)) return
     if (event.kind !== MESSAGE && event.kind !== PRESENCE) return
     if (this._ids.has(event.id) || this._mine.has(event.pubkey)) return
@@ -424,7 +449,7 @@ export default class GeoCarrier extends EventEmitter {
       at: this.now()
     })
 
-    if (event.kind === MESSAGE && this._allowed(cell)) {
+    if (event.kind === MESSAGE && this._allowed(cell, event.pubkey, old)) {
       const incoming: Record<string, unknown> = {
         via: this.name,
         from: event.pubkey,
@@ -432,6 +457,7 @@ export default class GeoCarrier extends EventEmitter {
         to: cell
       }
       if (nick !== null) incoming.name = nick
+      if (old) incoming.old = true
       this.emit('message', incoming)
     }
     this.emit('update')
@@ -463,13 +489,21 @@ export default class GeoCarrier extends EventEmitter {
     if (activity.messages.length > KEEP) activity.messages.shift()
   }
 
-  // Whether a message fits this minute's allowance for its cell.
-  _allowed(cell: string): boolean {
+  // Whether a message fits this minute's allowance for its cell and, unless
+  // it's replayed, its sender. Counted only once it fits both.
+  _allowed(cell: string, sender: string, old: boolean): boolean {
     const now = this.now()
-    const recent = (this._counts.get(cell) ?? []).filter((at) => now - at < MINUTE)
-    this._counts.set(cell, recent)
-    if (recent.length >= this.limit) return false
-    recent.push(now)
+    const inCell = recent(this._counts, cell, now)
+    if (inCell.length >= this.limit) return false
+    if (!old) {
+      const bySender = recent(this._senders, sender, now)
+      if (bySender.length >= this.each) return false
+      bySender.push(now)
+      // Each sender moves to the end when counted, so the first is the one
+      // quiet longest.
+      if (this._senders.size > REMEMBER) this._senders.delete(this._senders.keys().next().value!)
+    }
+    inCell.push(now)
     return true
   }
 
@@ -502,6 +536,14 @@ export function derive(seed: Uint8Array, cell: string): { secret: Uint8Array; pu
       return { secret, publicKey: pure.getPublicKey(secret) }
     } catch {}
   }
+}
+
+// The times under `key` in the last minute, kept back in `counts`.
+function recent(counts: Map<string, number[]>, key: string, now: number): number[] {
+  const times = (counts.get(key) ?? []).filter((at) => now - at < MINUTE)
+  counts.delete(key)
+  counts.set(key, times)
+  return times
 }
 
 function tag(event: Event, name: string): string | null {
