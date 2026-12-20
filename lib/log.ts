@@ -155,6 +155,9 @@ export default class LogCarrier extends EventEmitter {
     if (known === undefined) {
       mine.on('upload', (index, _, peer) => this._onupload(id, index as number, peer as Uploaded))
     }
+    // Waited on by whatever needs it; a store closed meanwhile is no error
+    // of the carrier's.
+    conversation.ready.catch(noop)
     this._conversations.set(id, conversation)
     this.emit('update')
   }

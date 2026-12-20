@@ -183,3 +183,12 @@ test('connected devices are its peers', async (t) => {
   await gone
   t.absent(a.carrier.live())
 })
+
+test('a store closed before a conversation is ready is no error', async (t) => {
+  const store = new Corestore(await t.tmp())
+  const carrier = new LogCarrier(store, b4a.alloc(32, 'a'))
+  carrier.follow('b', { log: null, devices: [] })
+  await store.close()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  t.pass('nothing thrown')
+})
