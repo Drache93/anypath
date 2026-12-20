@@ -190,3 +190,97 @@ export class FakeLog<T> extends EventEmitter {
 export function settle(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 10))
 }
+
+// Hypercores in memory, shared by every `FakeStore` made with the same
+// `cores` map, as if replication were instant. A test can make a read fail
+// (`failGets`) or roll a log back (`truncate`).
+export class FakeCore extends EventEmitter {
+  key: Uint8Array
+  blocks: Uint8Array[]
+  failGets: number
+  purged: boolean
+
+  constructor(key: Uint8Array) {
+    super()
+    this.key = key
+    this.blocks = []
+    this.failGets = 0
+    this.purged = false
+  }
+
+  get length(): number {
+    return this.blocks.length
+  }
+
+  get byteLength(): number {
+    return this.blocks.reduce((n, b) => n + b.byteLength, 0)
+  }
+
+  ready(): Promise<void> {
+    return Promise.resolve()
+  }
+
+  append(block: Uint8Array): Promise<{ length: number }> {
+    this.blocks.push(block)
+    this.emit('append')
+    return Promise.resolve({ length: this.blocks.length })
+  }
+
+  get(index: number): Promise<Uint8Array> {
+    if (this.failGets > 0) {
+      this.failGets--
+      return Promise.reject(new Error('REQUEST_TIMEOUT'))
+    }
+    return Promise.resolve(this.blocks[index])
+  }
+
+  truncate(length: number): void {
+    this.blocks.length = length
+  }
+
+  download(): void {}
+  replicate(): void {}
+
+  purge(): Promise<void> {
+    this.purged = true
+    this.blocks = []
+    return Promise.resolve()
+  }
+
+  close(): Promise<void> {
+    return Promise.resolve()
+  }
+}
+
+// One device's store: its named cores are its own, a core by key is
+// whoever's has it.
+export class FakeStore {
+  device: string
+  cores: Map<string, FakeCore>
+
+  constructor(device: string, cores: Map<string, FakeCore> = new Map()) {
+    this.device = device
+    this.cores = cores
+  }
+
+  get(opts: { name?: string; key?: Uint8Array }): FakeCore {
+    const key = opts.key ?? nameKey(this.device + '/' + opts.name)
+    const id = toHex(key)
+    let core = this.cores.get(id)
+    if (core === undefined) {
+      core = new FakeCore(key)
+      this.cores.set(id, core)
+    }
+    return core
+  }
+}
+
+function nameKey(name: string): Uint8Array {
+  const key = new Uint8Array(32)
+  for (let i = 0; i < name.length; i++) key[i % 32] = (key[i % 32] * 31 + name.charCodeAt(i)) & 255
+  return key
+}
+
+function toHex(key: Uint8Array): string {
+  return Array.from(key, (b) => b.toString(16).padStart(2, '0')).join('')
+}

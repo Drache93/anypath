@@ -37,6 +37,7 @@ Don't relitigate these without the user.
 | `lib/geo.ts`        | Bitchat's location channels: public chat in a geohash cell over Nostr, a key per cell                                 |
 | `lib/geohash.ts`    | Geohash cells: valid, centre, level, and the relays Bitchat uses for a cell                                           |
 | `lib/ntfy.ts`       | ntfy topics as channels: one WebSocket per server, publishing over HTTPS, through the app's opener and publisher      |
+| `lib/log.ts`        | `LogCarrier`: a conversation as a set of replicated Hypercores, one per device in it                                  |
 | `lib/wave.ts`       | Sound: broadcast, Morse and a small-core replicator                                                                   |
 | `lib/history.ts`    | `Recorder` (a device's carriers into its own core) and `RemoteCarrier` (another device's carrier, read from its core) |
 | `docs/history.md`   | History from trusted devices, then trusted contacts: design and trust rules                                           |
@@ -73,5 +74,12 @@ npm run typecheck   # tsc --noEmit
   - Next for it: NIP-17 file messages (kind 15) for files over P2P, reconnecting relays (the app's job today), and the stranger proofs (NIP-13 work).
 - **History from trusted contacts** (`docs/history.md`, step 2): one encrypted log per shared conversation, followed only if its key is already known, capped, shown as recorded by that contact.
 - **Bitchat location channels: done** (`lib/geo.ts`). Kinds 20000 (message) and 20001 (presence) with the cell in a `g` tag and the nickname in `n`; a key per cell, HMAC-SHA256 of the cell under the seed, as Bitchat does; relays nearest the cell from Bitchat's `relays/online_relays_gps.csv`, ties by URL so everyone picks the same.
+- **Log carrier** (`lib/log.ts`): messages by replication rather than packets. A conversation (two people, someone's devices, a room) is one log per device, and every device in it follows all of them, so any two that meet bring each other up to date: messages spread through the group for free, with nobody outside needed (that's not a hop mode, just replication). Delivered comes from an `upload` to one of the others' devices, or from an answer entry (`seen`, per log) that came back by any route. What it rests on, kept so nobody undoes it:
+  - A connection replicates only the conversations whose `devices` or `own` include the key it's added under (`add(conn, key)`), never the whole store: a stranger's link gets nothing, even one that knows a log's keys.
+  - A read moves on only once its block arrived; a block that won't come stops reading until the next append. Only a block that doesn't decode is passed over. One reader per log.
+  - Appends go one after another, and a sent message is keyed by the index its append returned. Pending sends are in `toJSON().sent`, so they reach `delivered` after a restart under the same id.
+  - `written` guards against a rolled-back store (a restored backup): writing to it would fork your log, so it fails with `STALE_LOG`.
+  - The log key derivation (`logKey`) is pinned by a test vector: keys are handed over in person, so it can't change.
+    Next: "delivered to k of N" in rooms, removing someone from a room (new logs under a new key for those left), clearing old entries, and handing log keys to a conversation's new devices.
 - Measure BLE and sound throughput between two real phones; the caps are guesses until then.
 - Open question: allow sealed direct messages over sound?

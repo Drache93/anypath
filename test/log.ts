@@ -1,0 +1,530 @@
+import test from 'brittle'
+import b4a from 'b4a'
+import Corestore from 'corestore'
+import NoiseSecretStream from '@hyperswarm/secret-stream'
+import LogCarrier, { LOGS, logKey } from '../lib/log.ts'
+import { FakeStore, FakeCore } from './fake.ts'
+import type { Incoming, Sent } from '../lib/types.ts'
+
+// One device: its own store, secret and key pair, and a log carrier.
+async function device(t: any, name: string, opts = {}) {
+  const store = new Corestore(await t.tmp())
+  t.teardown(() => store.close())
+  const keyPair = NoiseSecretStream.keyPair()
+  const carrier = new LogCarrier(store, b4a.alloc(32, name), { name: 'p2p', answer: 10, ...opts })
+  return { store, keyPair, carrier, key: b4a.toString(keyPair.publicKey, 'hex') }
+}
+
+type Device = Awaited<ReturnType<typeof device>>
+
+// Two devices in range: one encrypted connection, handed to both carriers.
+async function connect(a: Device, b: Device) {
+  const x = new NoiseSecretStream(true, null, { keyPair: a.keyPair })
+  const y = new NoiseSecretStream(false, null, { keyPair: b.keyPair })
+  for (const s of [x, y, x.rawStream, y.rawStream]) s.on('error', () => {})
+  x.rawStream.pipe(y.rawStream).pipe(x.rawStream)
+  await Promise.all([x.opened, y.opened])
+  a.carrier.add(x as never)
+  b.carrier.add(y as never)
+  return () => {
+    x.destroy()
+    y.destroy()
+  }
+}
+
+// Two people who met: each follows the other's log, in a conversation each
+// calls by their own id for the other.
+async function meet(a: Device, b: Device) {
+  a.carrier.follow('b', { logs: [], devices: [b.key] })
+  b.carrier.follow('a', { logs: [], devices: [a.key] })
+  const [mineA, mineB] = await Promise.all([a.carrier.mine('b'), b.carrier.mine('a')])
+  // Only now are both logs known: each follows the other's.
+  a.carrier.follow('b', { logs: [mineB], devices: [b.key] })
+  b.carrier.follow('a', { logs: [mineA], devices: [a.key] })
+  await Promise.all([a.carrier.ready(), b.carrier.ready()])
+}
+
+function to(id: string) {
+  return { channel: false, addresses: { p2p: [id] } }
+}
+
+function next(emitter: any, name: string, test = (_: any) => true): Promise<any> {
+  return new Promise((resolve) => {
+    const on = (value: any) => {
+      if (!test(value)) return
+      emitter.off(name, on)
+      resolve(value)
+    }
+    emitter.on(name, on)
+  })
+}
+
+test('a message goes into your log and arrives by replication, delivered', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const hangUp = await connect(a, b)
+
+  t.is(a.carrier.reaches(to('b')), 'now')
+  const arrived: Promise<Incoming> = next(b.carrier, 'message')
+  const delivered: Promise<Sent> = next(a.carrier, 'sent', (s) => s.state === 'delivered')
+  const sent = a.carrier.send(to('b'), { text: 'on the bus?' })
+  t.is(sent.state, 'sending')
+  t.is(sent.address, 'b')
+
+  const msg = await arrived
+  t.is(msg.from, 'a', 'from the conversation as they call it')
+  t.is(msg.text, 'on the bus?')
+  t.is(msg.via, 'p2p')
+  t.is((await delivered).id, sent.id)
+  hangUp()
+})
+
+test('written while apart, it goes once the phones are close', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+
+  t.is(a.carrier.reaches(to('b')), 'maybe', 'not in range, but it will go')
+  const sends = [
+    a.carrier.send(to('b'), { text: 'see you at the gate' }),
+    a.carrier.send(to('b'), { text: 'row 12', action: 'sits in' })
+  ]
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  let count = 0
+  const delivered = next(a.carrier, 'sent', (s) => s.state === 'delivered' && ++count === 2)
+
+  const got: Incoming[] = []
+  const both = new Promise<void>((resolve) =>
+    b.carrier.on('message', (m) => {
+      if (got.push(m as Incoming) === 2) resolve()
+    })
+  )
+  const hangUp = await connect(a, b)
+  await both
+  t.alike(
+    got.map((m) => [m.text, m.action]),
+    [
+      ['see you at the gate', undefined],
+      ['row 12', 'sits in']
+    ]
+  )
+  await delivered
+  t.alike(
+    sends.map((s) => s.state),
+    ['delivered', 'delivered'],
+    'two sends back to back each know their place'
+  )
+  hangUp()
+})
+
+// A room: everyone follows everyone's log, in a conversation all call 'room'.
+async function room(devices: Device[]) {
+  for (const d of devices) d.carrier.follow('room', { logs: [], devices: [] })
+  const logs = await Promise.all(devices.map((d) => d.carrier.mine('room')))
+  for (const [i, d] of devices.entries()) {
+    d.carrier.follow('room', {
+      logs: logs.filter((_, j) => j !== i),
+      devices: devices.filter((_, j) => j !== i).map((other) => other.key)
+    })
+  }
+  await Promise.all(devices.map((d) => d.carrier.ready()))
+}
+
+test('in a room, messages spread through whoever is near: a and c never meet', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  const c = await device(t, 'c')
+  await room([a, b, c])
+
+  const sent = a.carrier.send(to('room'), { text: 'anyone up front?' })
+  const atB: Promise<Incoming> = next(b.carrier, 'message')
+  const offAB = await connect(a, b)
+  t.is((await atB).text, 'anyone up front?')
+  offAB()
+
+  const atC: Promise<Incoming> = next(c.carrier, 'message')
+  const offBC = await connect(b, c)
+  const got = await atC
+  t.is(got.text, 'anyone up front?', "through b's copy of a's log")
+  t.is(got.from, 'room')
+  offBC()
+  t.is(sent.state, 'delivered')
+})
+
+test("someone's devices in passing: what one got, the others get", async (t) => {
+  const friend = await device(t, 'friend')
+  const phone = await device(t, 'phone')
+  const laptop = await device(t, 'laptop')
+  await room([friend, phone, laptop])
+
+  const offFriend = await connect(friend, phone)
+  const atPhone = next(phone.carrier, 'message')
+  friend.carrier.send(to('room'), { text: 'home at 6' })
+  await atPhone
+  offFriend()
+
+  const atLaptop: Promise<Incoming> = next(laptop.carrier, 'message')
+  const offLaptop = await connect(phone, laptop)
+  t.is((await atLaptop).text, 'home at 6')
+  offLaptop()
+})
+
+test('relayed by your own laptop, delivered once their answer comes back through it', async (t) => {
+  const phone = await device(t, 'phone')
+  const laptop = await device(t, 'laptop')
+  const friend = await device(t, 'friend')
+  for (const d of [phone, laptop, friend]) d.carrier.follow('chat', { logs: [], devices: [] })
+  const [p, l, f] = await Promise.all([phone, laptop, friend].map((d) => d.carrier.mine('chat')))
+  // Your laptop is yours, not theirs: it carries, but having it isn't
+  // delivered.
+  phone.carrier.follow('chat', { logs: [l, f], devices: [friend.key], own: [laptop.key] })
+  laptop.carrier.follow('chat', { logs: [p, f], devices: [friend.key], own: [phone.key] })
+  friend.carrier.follow('chat', { logs: [p, l], devices: [phone.key, laptop.key] })
+  await Promise.all([phone, laptop, friend].map((d) => d.carrier.ready()))
+
+  const sent = phone.carrier.send(to('chat'), { text: 'landed' })
+  const relayed = next(phone.carrier, 'sent', (s) => s.state === 'relayed')
+  const offA = await connect(phone, laptop)
+  await relayed
+
+  const atFriend = next(friend.carrier, 'message')
+  const offB = await connect(laptop, friend)
+  await atFriend
+
+  const delivered = next(phone.carrier, 'sent', (s) => s.state === 'delivered')
+  await delivered
+  t.is(sent.state, 'delivered', "the friend's answer, carried back by the laptop")
+  offA()
+  offB()
+})
+
+test('read once: what was read last run does not come again', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const hangUp = await connect(a, b)
+  const arrived = next(b.carrier, 'message')
+  a.carrier.send(to('b'), { text: 'one' })
+  await arrived
+  hangUp()
+
+  const state = b.carrier.toJSON()
+  t.is(Object.values(state.positions)[0], 1)
+  await b.carrier.close()
+
+  const again = new LogCarrier(b.store, b4a.alloc(32, 'b'), { name: 'p2p', state })
+  const mineA = await a.carrier.mine('b')
+  let heard = 0
+  again.on('message', () => heard++)
+  again.follow('a', { logs: [mineA], devices: [a.key] })
+  await again.ready()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  t.is(heard, 0)
+})
+
+test('too long fails at once; someone not followed fails with a reason', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+
+  const long = a.carrier.send(to('b'), { text: 'x'.repeat(5000) })
+  t.is(long.state, 'failed')
+  t.is(long.reason, 'TOO_LONG')
+  const stranger = a.carrier.send(to('z'), { text: 'hi' })
+  t.is(stranger.reason, 'NOT_FOLLOWED')
+  t.is(a.carrier.reaches(to('z')), 'no')
+})
+
+test('connected devices are its peers', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  t.absent(a.carrier.live())
+  const hangUp = await connect(a, b)
+  t.ok(a.carrier.live())
+  t.alike(
+    a.carrier.peers().map((p) => p.address),
+    [b.key]
+  )
+  const gone = next(a.carrier, 'update', () => !a.carrier.live())
+  hangUp()
+  await gone
+  t.absent(a.carrier.live())
+})
+
+test('a store closed before a conversation is ready is no error', async (t) => {
+  const store = new Corestore(await t.tmp())
+  const carrier = new LogCarrier(store, b4a.alloc(32, 'a'))
+  carrier.follow('b', { logs: [], devices: [] })
+  await store.close()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  t.pass('nothing thrown')
+})
+
+test('the key a log is encrypted with never changes', (t) => {
+  t.is(
+    b4a.toString(logKey(b4a.alloc(32, 1), 'conversation'), 'hex'),
+    'bcec6e5e44adb96681ea177bf2a1d10c659377388e3974d0d861d332ddc4d5f8'
+  )
+})
+
+test("a stranger's link carries none of your logs, even if they know the keys", async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  const stranger = await device(t, 'stranger')
+  await meet(a, b)
+  // The stranger somehow has the keys of a's log, and calls a a device.
+  stranger.carrier.follow('a', { logs: [await a.carrier.mine('b')], devices: [a.key] })
+  await stranger.carrier.ready()
+  let heard = 0
+  stranger.carrier.on('message', () => heard++)
+
+  a.carrier.send(to('b'), { text: 'just us' })
+  const hangUp = await connect(a, stranger)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  t.is(heard, 0)
+  hangUp()
+})
+
+test('a link whose device the app proved carries its logs, and its having them is delivered', async (t) => {
+  // No answers in time: delivered can only come from the upload.
+  const a = await device(t, 'a', { answer: 60_000 })
+  const b = await device(t, 'b', { answer: 60_000 })
+  await meet(a, b)
+  // The link's own keys are fresh each time; the app proved who is behind it.
+  const x = new NoiseSecretStream(true, null)
+  const y = new NoiseSecretStream(false, null)
+  for (const s of [x, y, x.rawStream, y.rawStream]) s.on('error', () => {})
+  x.rawStream.pipe(y.rawStream).pipe(x.rawStream)
+  await Promise.all([x.opened, y.opened])
+  a.carrier.add(x as never, b.keyPair.publicKey)
+  b.carrier.add(y as never, a.keyPair.publicKey)
+
+  const arrived: Promise<Incoming> = next(b.carrier, 'message')
+  const delivered: Promise<Sent> = next(a.carrier, 'sent', (s) => s.state === 'delivered')
+  const sent = a.carrier.send(to('b'), { text: 'fresh keys' })
+  t.is((await arrived).text, 'fresh keys')
+  t.is((await delivered).id, sent.id)
+  await Promise.all([a.carrier.close(), b.carrier.close()])
+  x.destroy()
+  y.destroy()
+})
+
+test('sent before a restart, delivered after it under the same id', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const sent = a.carrier.send(to('b'), { text: 'before' })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const state = a.carrier.toJSON()
+  await a.carrier.close()
+
+  const again = new LogCarrier(a.store, b4a.alloc(32, 'a'), { name: 'p2p', state, answer: 10 })
+  again.follow('b', { logs: [await b.carrier.mine('a')], devices: [b.key] })
+  await again.ready()
+  a.carrier = again
+  const delivered: Promise<Sent> = next(again, 'sent', (s) => s.state === 'delivered')
+  const hangUp = await connect(a, b)
+  t.is((await delivered).id, sent.id)
+  t.alike(again.toJSON().sent, {}, 'nothing left waiting')
+  hangUp()
+})
+
+test('ids are the log and index: the same message read twice has one id', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const hangUp = await connect(a, b)
+  const arrived: Promise<Incoming & { id: string }> = next(b.carrier, 'message')
+  a.carrier.send(to('b'), { text: 'one' })
+  const msg = await arrived
+  t.is(msg.id, (await a.carrier.mine('b')).key + ':0')
+  hangUp()
+})
+
+// Two devices on in-memory stores sharing cores, as if always in range.
+function fakes(opts = {}) {
+  const cores = new Map<string, FakeCore>()
+  const a = new LogCarrier(new FakeStore('a', cores), b4a.alloc(32, 'a'), { answer: 10, ...opts })
+  const b = new LogCarrier(new FakeStore('b', cores), b4a.alloc(32, 'b'), { answer: 10, ...opts })
+  return { a, b, cores }
+}
+
+async function pair(a: LogCarrier, b: LogCarrier) {
+  a.follow('b', { logs: [], devices: ['bb'] })
+  b.follow('a', { logs: [], devices: ['aa'] })
+  const [mineA, mineB] = await Promise.all([a.mine('b'), b.mine('a')])
+  a.follow('b', { logs: [mineB], devices: ['bb'] })
+  b.follow('a', { logs: [mineA], devices: ['aa'] })
+  await Promise.all([a.ready(), b.ready()])
+  return { mineA, mineB }
+}
+
+function core(cores: Map<string, FakeCore>, key: string): FakeCore {
+  return cores.get(key)!
+}
+
+function fake(peer: string) {
+  return { channel: false, addresses: { log: [peer] } }
+}
+
+test('a block that will not come is read again later, never passed over', async (t) => {
+  const { a, b, cores } = fakes()
+  const { mineA } = await pair(a, b)
+  const log = core(cores, mineA.key)
+  log.failGets = 1
+
+  const got: string[] = []
+  b.on('message', (m) => got.push((m as Incoming).text))
+  a.send(fake('b'), { text: 'one' })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  t.alike(got, [], 'the read failed')
+  a.send(fake('b'), { text: 'two' })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  t.alike(got, ['one', 'two'], 'the next append reads from where it stopped')
+})
+
+test('a log rolled back by a restored store is not written to', async (t) => {
+  const { a, b, cores } = fakes()
+  const { mineA } = await pair(a, b)
+  a.send(fake('b'), { text: 'one' })
+  a.send(fake('b'), { text: 'two' })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const state = a.toJSON()
+  core(cores, mineA.key).truncate(1)
+
+  const again = new LogCarrier(new FakeStore('a', cores), b4a.alloc(32, 'a'), { state })
+  again.follow('b', { logs: [], devices: ['bb'] })
+  const failed: Promise<Sent> = next(again, 'sent')
+  const sent = again.send(fake('b'), { text: 'three' })
+  t.is((await failed).reason, 'STALE_LOG')
+  t.is(sent.state, 'failed')
+  t.is(core(cores, mineA.key).length, 1, 'nothing written over what the others have')
+})
+
+test('answers come once for all read meanwhile', async (t) => {
+  const { a, b, cores } = fakes()
+  const { mineB } = await pair(a, b)
+  let delivered = 0
+  const all = new Promise<void>((resolve) =>
+    a.on('sent', (s) => {
+      if ((s as Sent).state === 'delivered' && ++delivered === 3) resolve()
+    })
+  )
+  for (const text of ['one', 'two', 'three']) a.send(fake('b'), { text })
+  await all
+  t.is(core(cores, mineB.key).length, 1, 'one answer for three messages')
+})
+
+test('a message written while an answer waits carries it', async (t) => {
+  const { a, b, cores } = fakes({ answer: 10_000 })
+  const { mineB } = await pair(a, b)
+  const delivered: Promise<Sent> = next(a, 'sent', (s) => s.state === 'delivered')
+  const arrived = next(b, 'message')
+  a.send(fake('b'), { text: 'there?' })
+  await arrived
+  b.send(fake('a'), { text: 'yes' })
+  await delivered
+  t.is(core(cores, mineB.key).length, 1, 'no answer of its own')
+  await Promise.all([a.close(), b.close()])
+})
+
+test('a log past its caps is read no further', async (t) => {
+  const { a, b } = fakes({ maxEntries: 1 })
+  await pair(a, b)
+  const got: string[] = []
+  b.on('message', (m) => got.push((m as Incoming).text))
+  const full = next(b, 'full')
+  a.send(fake('b'), { text: 'one' })
+  a.send(fake('b'), { text: 'two' })
+  t.is(await full, 'a')
+  t.alike(got, ['one'])
+})
+
+test('a time from the future is taken as now', async (t) => {
+  const cores = new Map<string, FakeCore>()
+  const a = new LogCarrier(new FakeStore('a', cores), b4a.alloc(32, 'a'), {
+    now: () => 10_000_000
+  })
+  const b = new LogCarrier(new FakeStore('b', cores), b4a.alloc(32, 'b'), { now: () => 1000 })
+  await pair(a, b)
+  const arrived: Promise<Incoming> = next(b, 'message')
+  a.send(fake('b'), { text: 'from tomorrow' })
+  t.is((await arrived).at, 1000)
+  await Promise.all([a.close(), b.close()])
+})
+
+test('more logs than a conversation holds is refused', (t) => {
+  const { a } = fakes()
+  const logs = Array.from({ length: LOGS }, (_, i) => ({
+    key: b4a.toString(b4a.alloc(32, i + 1), 'hex'),
+    encryption: b4a.toString(b4a.alloc(32), 'hex')
+  }))
+  t.exception(() => a.follow('room', { logs, devices: [] }), /TOO_MANY_LOGS/)
+  a.follow('room', { logs: logs.slice(1), devices: [] })
+  t.pass('one for each device but yours fits')
+})
+
+test('ending a conversation with purge deletes its logs and what was kept of it', async (t) => {
+  const { a, b, cores } = fakes()
+  const { mineA, mineB } = await pair(a, b)
+  a.send(fake('b'), { text: 'bye' })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await a.unfollow('b', { purge: true })
+  t.ok(core(cores, mineA.key).purged, 'your log')
+  t.ok(core(cores, mineB.key).purged, 'and your copy of theirs')
+  t.alike(a.toJSON(), { positions: {}, written: {}, answered: {}, sent: {} })
+  t.is(a.send(fake('b'), { text: 'hi' }).reason, 'NOT_FOLLOWED')
+})
+
+test('prune deletes conversations started and never kept, such as a meeting cut short', async (t) => {
+  const { a, b, cores } = fakes()
+  await pair(a, b)
+  a.follow('meeting', { logs: [], devices: [] })
+  const meeting = await a.mine('meeting')
+  await a.prune(['b'])
+  t.ok(core(cores, meeting.key).purged)
+  t.alike(Object.keys(a.toJSON().written), ['b'])
+})
+
+test('prune after a restart finds what an earlier run started', async (t) => {
+  const cores = new Map<string, FakeCore>()
+  const first = new LogCarrier(new FakeStore('a', cores), b4a.alloc(32, 'a'))
+  first.follow('meeting', { logs: [], devices: [] })
+  const meeting = await first.mine('meeting')
+  const state = first.toJSON()
+  await first.close()
+
+  const again = new LogCarrier(new FakeStore('a', cores), b4a.alloc(32, 'a'), { state })
+  await again.prune([])
+  t.ok(core(cores, meeting.key).purged)
+  t.alike(again.toJSON().written, {})
+})
+
+test('a block that will not come is tried again a while later', async (t) => {
+  const { a, b, cores } = fakes({ timeout: 20 })
+  const { mineA } = await pair(a, b)
+  core(cores, mineA.key).failGets = 1
+  const arrived: Promise<Incoming> = next(b, 'message')
+  a.send(fake('b'), { text: 'only one' })
+  t.is((await arrived).text, 'only one', 'with nothing appended after it')
+  await Promise.all([a.close(), b.close()])
+})
+
+test("your other device's answer is not delivered", async (t) => {
+  const cores = new Map<string, FakeCore>()
+  const phone = new LogCarrier(new FakeStore('phone', cores), b4a.alloc(32, 'p'), { answer: 10 })
+  const laptop = new LogCarrier(new FakeStore('laptop', cores), b4a.alloc(32, 'l'), { answer: 10 })
+  phone.follow('chat', { logs: [], devices: ['ff'] })
+  laptop.follow('chat', { logs: [], devices: ['ff'] })
+  const [p, l] = await Promise.all([phone.mine('chat'), laptop.mine('chat')])
+  phone.follow('chat', { logs: [{ ...l, own: true }], devices: ['ff'], own: ['ll'] })
+  laptop.follow('chat', { logs: [{ ...p, own: true }], devices: ['ff'], own: ['pp'] })
+
+  const answered = next(laptop, 'update', () => core(cores, l.key).length > 0)
+  const sent = phone.send(fake('chat'), { text: 'mine' })
+  await answered
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  t.is(sent.state, 'sending', 'your laptop has it, the friend may not')
+  await Promise.all([phone.close(), laptop.close()])
+})

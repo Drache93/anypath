@@ -1,5 +1,6 @@
 // Holepunch modules without types of their own, as anypath uses them.
 declare module 'protomux'
+declare module 'corestore'
 declare module '@hyperswarm/secret-stream' {
   export default class NoiseSecretStream {
     constructor(isInitiator: boolean, rawStream?: unknown, opts?: object)
