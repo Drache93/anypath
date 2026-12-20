@@ -228,6 +228,7 @@ export class RemoteCarrier extends EventEmitter {
   _sent: Map<number, Sent>
   _next: number
   _reading: boolean
+  _resumed: boolean
   _tail: Promise<unknown>
 
   // `self`: this device, as the device that stays on names it.
@@ -261,6 +262,7 @@ export class RemoteCarrier extends EventEmitter {
     // Ids carry on from the clock, so ones from an earlier run aren't reused.
     this._next = this.now()
     this._reading = false
+    this._resumed = this.read === 0
     this._tail = Promise.resolve()
 
     history.on('append', () => this.update())
@@ -313,16 +315,30 @@ export class RemoteCarrier extends EventEmitter {
   }
 
   // Read what's new in history. Resolves once caught up.
+  // Picking up from `start`: the carrier's state is in the last record of it
+  // before there, already read in an earlier run, not in anything after.
+  async _resume(): Promise<void> {
+    this._resumed = true
+    for (let i = this.read - 1; i >= 0; i--) {
+      const record = await this.history.get(i)
+      if (record.type === 'carrier' && record.via === this.network) return this._apply(record)
+    }
+  }
+
   async update(): Promise<void> {
     if (this._reading) return
     this._reading = true
-    while (this.read < this.history.length) {
-      const record = await this.history.get(this.read)
-      this.read++
-      this._apply(record)
-      this.emit('read', this.read)
+    try {
+      if (!this._resumed && this.history.length >= this.read) await this._resume()
+      while (this.read < this.history.length) {
+        const record = await this.history.get(this.read)
+        this.read++
+        this._apply(record)
+        this.emit('read', this.read)
+      }
+    } finally {
+      this._reading = false
     }
-    this._reading = false
   }
 
   flushed(): Promise<unknown> {
