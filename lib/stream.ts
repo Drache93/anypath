@@ -130,6 +130,7 @@ export default class StreamCarrier extends EventEmitter {
     this.caps = {
       ...opts.caps,
       text: text ? opts.caps.text : 0,
+      proves: text ? opts.caps.proves : null,
       replicate,
       files: replicate ? opts.caps.files : text ? opts.caps.text : 0
     }

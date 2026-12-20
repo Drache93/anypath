@@ -332,6 +332,19 @@ test('messages from any carrier come through, with the carrier they came over', 
   b.emit('message', { via: 'b', from: 'x', text: 'hi' })
 })
 
+test('the same words with different ids are two messages', (t) => {
+  const { a, b } = three()
+  const paths = new AnyPath([a, b])
+  const got: unknown[] = []
+  paths.on('message', (m) => got.push(m))
+
+  b.emit('message', { via: 'b', from: 'room', text: 'yes', id: 'k1:0' })
+  b.emit('message', { via: 'b', from: 'room', text: 'yes', id: 'k2:0' })
+  b.emit('message', { via: 'b', from: 'room', text: 'yes', id: 'k1:0' })
+
+  t.is(got.length, 2, 'two devices said it; the copy is dropped')
+})
+
 test('connections from carriers that replicate come through, with where from', (t) => {
   t.plan(2)
   const a = new FakeCarrier('a', { caps: { replicate: true } })

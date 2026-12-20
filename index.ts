@@ -197,7 +197,14 @@ export default class AnyPath extends EventEmitter {
   // history too, is dropped. Only exact copies, never a guess.
   _message(msg: Incoming): void {
     const at = msg.at ?? this.now()
-    const key = JSON.stringify([msg.via, msg.from, msg.to ?? null, msg.text, msg.action ?? null])
+    const key = JSON.stringify([
+      msg.via,
+      msg.from,
+      msg.to ?? null,
+      msg.text,
+      msg.action ?? null,
+      msg.id ?? null
+    ])
     this._recent = this._recent.filter((r) => Math.abs(this.now() - r.at) <= this.window * 2)
     if (this._recent.some((r) => r.key === key && Math.abs(r.at - at) <= this.window)) return
     this._recent.push({ key, at })

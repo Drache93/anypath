@@ -179,7 +179,11 @@ export interface IrcMessage {
   from: string
   to: string
   text: string
-  // The account the server says sent it (IRCv3 account-tag), if it says.
+  // The account the server says sent it, if it says: only ever from the
+  // server's own `account` tag (IRCv3 account-tag), never a client tag or the
+  // text. Accounts are per server, and a bridge's nicks may share one, so
+  // an app keeps the server with the account and compares the account,
+  // never the nick.
   account?: string
   direct: boolean
 }

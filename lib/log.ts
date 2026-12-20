@@ -536,10 +536,13 @@ export default class LogCarrier extends EventEmitter {
           id: key + ':' + index,
           text: entry.text,
           direct: true,
-          at: Math.min(entry.at, this.now()),
-          // Only the device holding this log's key can write to it.
-          proof: { kind: 'key', key }
+          at: Math.min(entry.at, this.now())
         }
+        // Only the device holding this log's key can write to it: proof of
+        // that device, which the app matches against the log keys it was
+        // handed, never against `from`. Your own devices' logs prove only
+        // that you wrote it, so they carry none.
+        if (!reader.own) msg.proof = { kind: 'key', key }
         if (entry.action !== '') msg.action = entry.action
         this.emit('message', msg)
       }

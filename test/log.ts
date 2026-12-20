@@ -175,6 +175,33 @@ test("someone's devices in passing: what one got, the others get", async (t) => 
   offLaptop()
 })
 
+test('what your own other device wrote carries no proof of anyone', async (t) => {
+  const phone = await device(t, 'phone')
+  const laptop = await device(t, 'laptop')
+  const friend = await device(t, 'friend')
+  for (const d of [phone, laptop, friend]) d.carrier.follow('chat', { logs: [], devices: [] })
+  const [p, l, f] = await Promise.all([phone, laptop, friend].map((d) => d.carrier.mine('chat')))
+  phone.carrier.follow('chat', {
+    logs: [{ ...l, own: true }, f],
+    devices: [friend.key],
+    own: [laptop.key]
+  })
+  laptop.carrier.follow('chat', {
+    logs: [{ ...p, own: true }, f],
+    devices: [friend.key],
+    own: [phone.key]
+  })
+  await Promise.all([phone, laptop].map((d) => d.carrier.ready()))
+
+  const atLaptop: Promise<Incoming> = next(laptop.carrier, 'message')
+  const off = await connect(phone, laptop)
+  phone.carrier.send(to('chat'), { text: 'landed' })
+  const msg = await atLaptop
+  t.is(msg.text, 'landed')
+  t.is(msg.proof, undefined)
+  off()
+})
+
 test('relayed by your own laptop, delivered once their answer comes back through it', async (t) => {
   const phone = await device(t, 'phone')
   const laptop = await device(t, 'laptop')
