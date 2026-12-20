@@ -39,7 +39,7 @@ const MINUTE = 60_000
 // Wrap ids remembered to drop the copy every other relay sends.
 const REMEMBER = 10_000
 // Of those, kept between runs: relays resend two days' worth.
-const KEEP = 2_000
+const KEEP = 500
 
 // What the app saves between runs and hands back, as `toJSON()` gives it.
 export interface NostrState {
