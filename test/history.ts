@@ -310,7 +310,8 @@ test('restarted after the other device last said its carrier was on, it still kn
   const restarted = new RemoteCarrier('irc via pi', 'irc', pi.history, new FakeLog<Ask>(), {
     self: 'phone',
     caps: phoneRemote.caps,
-    start: phoneRemote.read
+    start: phoneRemote.read,
+    now: c.now
   })
   const got: unknown[] = []
   restarted.on('message', (m) => got.push(m))
@@ -336,4 +337,22 @@ test('with nothing recorded yet, the other device’s carrier is off', async (t)
   await restarted.update()
   t.is(restarted.state, 'off')
   t.absent(restarted.live())
+})
+
+test('restarted, it takes the newest state before `start`', async (t) => {
+  const { pi, phoneRemote, piRecorder } = pair()
+  pi.irc.welcome()
+  await piRecorder.flushed()
+  pi.irc.close()
+  await piRecorder.flushed()
+  await settle()
+
+  const restarted = new RemoteCarrier('irc via pi', 'irc', pi.history, new FakeLog<Ask>(), {
+    self: 'phone',
+    caps: phoneRemote.caps,
+    start: pi.history.length
+  })
+  await restarted.update()
+  t.is(restarted.state, pi.carrier.state)
+  t.not(restarted.state, 'on', 'on, then off: off')
 })

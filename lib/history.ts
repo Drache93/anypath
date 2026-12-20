@@ -328,14 +328,17 @@ export class RemoteCarrier extends EventEmitter {
   async update(): Promise<void> {
     if (this._reading) return
     this._reading = true
-    if (!this._resumed && this.history.length >= this.read) await this._resume()
-    while (this.read < this.history.length) {
-      const record = await this.history.get(this.read)
-      this.read++
-      this._apply(record)
-      this.emit('read', this.read)
+    try {
+      if (!this._resumed && this.history.length >= this.read) await this._resume()
+      while (this.read < this.history.length) {
+        const record = await this.history.get(this.read)
+        this.read++
+        this._apply(record)
+        this.emit('read', this.read)
+      }
+    } finally {
+      this._reading = false
     }
-    this._reading = false
   }
 
   flushed(): Promise<unknown> {
