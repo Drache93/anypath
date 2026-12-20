@@ -34,7 +34,7 @@ npm install anypath
 
 Most mesh clients are built around one network. The Meshtastic app talks to your radio, an IRC client talks to the bridge, Bitchat talks to its own Bluetooth mesh, and a Nostr client talks to relays, so the same mate ends up spread across four apps and you're the one working out which of them will actually get a message to them today. When you walk out of range of the nearest node, the radio app can only tell you the message failed.
 
-A client should do that work for you. The radio is the best path when it works, since it needs no internet and no phone signal, but it often doesn't: you're out of range, or the channel's too busy to carry it. Most of the time there's another way through, and anypath is the piece that knows about all of them at once.
+A client should do that work for you. The radio is the best path when it works, since it needs no internet and no phone signal, but it often doesn't: you're out of range, or the channel's too busy to carry your message. Most of the time there's another way through, and anypath is the piece that knows about all of them at once.
 
 It's built on a few rules that I think every mesh client should follow, and that are easy to get wrong when you bolt a second network onto a radio app:
 
