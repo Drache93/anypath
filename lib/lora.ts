@@ -32,7 +32,8 @@ const CAPS: Caps = {
   private: false,
   // A direct message encrypted to this radio proves its sender, but the
   // radio doesn't say which were yet; channel messages prove nothing.
-  proves: null
+  proves: null,
+  data: false
 }
 
 interface Signal {

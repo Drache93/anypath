@@ -292,3 +292,61 @@ test('resubscribes from the newest message seen, less two days for backdated wra
   const last = (relay.frames('REQ') as [string, string, any][]).at(-1)!
   t.is(last[2].since, newest - 2 * 24 * 60 * 60)
 })
+
+test('caps: carries data for the app', (t) => {
+  const carrier = new NostrCarrier(keys().secret)
+  t.is(carrier.caps.data, true)
+})
+
+test('data goes out as its own sealed kind, which chat clients pass over', async (t) => {
+  const { relay, carrier, me } = await setup()
+  const ivan = keys()
+
+  const sent = carrier.send(peer({ nostr: [ivan.pub] }), {
+    text: '',
+    data: { type: 'ekho/keys', body: '{"seq":1}' }
+  })
+  t.is(sent.state, 'sending')
+  await settle()
+  const wraps = relay.events.filter((e) => e.kind === 1059)
+  const rumor = nip59.unwrapEvent(wraps[0], ivan.secret)
+  t.is(rumor.kind, 30078)
+  t.is(rumor.pubkey, me.pub)
+  t.alike(rumor.tags, [['d', 'ekho/keys']])
+  t.is(rumor.content, '{"seq":1}')
+})
+
+test('data to us comes in, proven by its sender key', async (t) => {
+  const { relay, carrier, me } = await setup()
+  const ana = keys()
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+  relay.inject(
+    nip59.wrapEvent(
+      { kind: 30078, content: '{"seq":1}', tags: [['d', 'ekho/keys']] },
+      ana.secret,
+      me.pub
+    )
+  )
+  // No type: not data for anyone.
+  relay.inject(nip59.wrapEvent({ kind: 30078, content: 'x', tags: [] }, ana.secret, me.pub))
+  await settle()
+  t.alike(got, [
+    {
+      via: 'nostr',
+      from: ana.pub,
+      text: '',
+      data: { type: 'ekho/keys', body: '{"seq":1}' },
+      proof: { kind: 'key', key: ana.pub }
+    }
+  ])
+})
+
+test('data longer than a message carries fails at once', async (t) => {
+  const { carrier } = await setup()
+  const sent = carrier.send(peer({ nostr: [keys().pub] }), {
+    text: '',
+    data: { type: 't', body: 'x'.repeat(carrier.caps.text + 1) }
+  })
+  t.is(sent.reason, 'TOO_LONG')
+})

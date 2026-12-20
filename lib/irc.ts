@@ -27,7 +27,8 @@ const CAPS: Caps = {
   throughput: 1000,
   range: 'internet',
   private: false,
-  proves: 'server'
+  proves: 'server',
+  data: false
 }
 
 interface Nick {

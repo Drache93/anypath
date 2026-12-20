@@ -81,6 +81,10 @@ interface Entry {
   text: string
   action: string
   seen: Read[]
+  // Data for the app, after the rest: readers from before it see an entry
+  // with no text, an answer only.
+  type: string
+  body: string
 }
 
 interface Read {
@@ -192,7 +196,8 @@ export default class LogCarrier extends EventEmitter {
       throughput: 0,
       range: 'room',
       private: true,
-      proves: 'key'
+      proves: 'key',
+      data: true
     }
 
     this._secret = secret
@@ -345,7 +350,8 @@ export default class LogCarrier extends EventEmitter {
   send(peer: Peer, out: Outgoing): Sent {
     const sent = newSent(this.name)
 
-    if (b4a.byteLength(out.text) > this.max) {
+    const data = out.data ?? { type: '', body: '' }
+    if (b4a.byteLength(out.text) + b4a.byteLength(data.type + data.body) > this.max) {
       sent.state = 'failed'
       sent.reason = 'TOO_LONG'
       return sent
@@ -360,7 +366,7 @@ export default class LogCarrier extends EventEmitter {
 
     sent.id = randomId()
     sent.address = id
-    this._write(id, { text: out.text, action: out.action ?? '' }, sent)
+    this._write(id, { text: out.text, action: out.action ?? '', ...data }, sent)
     return sent
   }
 
@@ -409,7 +415,11 @@ export default class LogCarrier extends EventEmitter {
 
   // Appended in turn: each entry's index is what the append says, and an
   // answer goes with it.
-  _write(id: string, entry: { text: string; action: string }, sent: Sent | null): void {
+  _write(
+    id: string,
+    entry: { text: string; action: string; type: string; body: string },
+    sent: Sent | null
+  ): void {
     const conversation = this._conversations.get(id)!
     if (sent !== null && conversation.timer !== null) {
       clearTimeout(conversation.timer)
@@ -528,7 +538,7 @@ export default class LogCarrier extends EventEmitter {
           continue
         }
         if (!reader.own) this._answered(id, entry.seen)
-        if (entry.text === '') continue
+        if (entry.text === '' && entry.type === '') continue
         read = true
         const msg: Incoming = {
           via: this.name,
@@ -538,6 +548,7 @@ export default class LogCarrier extends EventEmitter {
           direct: true,
           at: Math.min(entry.at, this.now())
         }
+        if (entry.type !== '') msg.data = { type: entry.type, body: entry.body }
         // Only the device holding this log's key can write to it: proof of
         // that device, which the app matches against the log keys it was
         // handed, never against `from`. Your own devices' logs prove only
@@ -567,7 +578,9 @@ export default class LogCarrier extends EventEmitter {
     conversation.timer = setTimeout(() => {
       conversation.timer = null
       if (this._conversations.get(id) !== conversation) return
-      if (this._seen(conversation).length > 0) this._write(id, { text: '', action: '' }, null)
+      if (this._seen(conversation).length > 0) {
+        this._write(id, { text: '', action: '', type: '', body: '' }, null)
+      }
     }, this.answer)
   }
 
@@ -681,19 +694,27 @@ const ENTRY = {
     c.string.preencode(state, m.text)
     c.string.preencode(state, m.action)
     READS.preencode(state, m.seen)
+    if (m.type === '') return
+    c.string.preencode(state, m.type)
+    c.string.preencode(state, m.body)
   },
   encode(state: any, m: Entry) {
     c.uint.encode(state, m.at)
     c.string.encode(state, m.text)
     c.string.encode(state, m.action)
     READS.encode(state, m.seen)
+    if (m.type === '') return
+    c.string.encode(state, m.type)
+    c.string.encode(state, m.body)
   },
   decode(state: any): Entry {
     return {
       at: c.uint.decode(state),
       text: c.string.decode(state),
       action: c.string.decode(state),
-      seen: READS.decode(state)
+      seen: READS.decode(state),
+      type: state.start < state.end ? c.string.decode(state) : '',
+      body: state.start < state.end ? c.string.decode(state) : ''
     }
   }
 }
@@ -703,7 +724,8 @@ const ENTRY = {
 function decode(block: Uint8Array, max: number): Entry {
   if (block.byteLength > max + OVERHEAD) throw new Error('Entry too big')
   const entry = c.decode(ENTRY, block)
-  if (b4a.byteLength(entry.text) > max || entry.seen.length > LOGS) {
+  const size = b4a.byteLength(entry.text) + b4a.byteLength(entry.type + entry.body)
+  if (size > max || entry.seen.length > LOGS) {
     throw new Error('Entry too big')
   }
   return entry

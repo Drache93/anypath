@@ -21,6 +21,7 @@ Don't relitigate these without the user.
 7. **No build step.** Modules are TypeScript with erasable syntax only, imported as is; Bare strips the types.
 8. **History is peer to peer: one core per device.** Each device's `Recorder` appends what its own carriers do to its own core; the others replicate it and read it from where they stopped (`RemoteCarrier`). No device has a special role, every carrier stays usable on every device, and `AnyPath` emits a message once even when it's both heard here and in another core. History is accepted only from a core whose key your state already knows, as `docs/history.md` sets out. No bouncer or server history, and no replaying a client's events.
 9. **Carriers report what proved a sender, never who it is.** `Incoming.proof` is the key that signed the message or that only its sender writes with (`key`), or the account an IRC server names (`server`); absent when the name is only a claim (IRC nicks, radio names, bridges, Bitchat places, ntfy). Deciding a key belongs to a person is the app's, from keys it got in person.
+10. **Data for the app rides the carriers that prove a sender.** `Outgoing.data` (`caps.data`: Nostr as sealed kind 30078, the log carrier as trailing entry fields older readers skip) carries what an app says to itself on another device, with the same `proof` as a message; acting on it is the app's, only when that proof is a key it already trusts.
 
 ## Layout
 

@@ -32,7 +32,8 @@ export default class BleCarrier extends StreamCarrier {
       throughput: THROUGHPUT[opts.pipe ?? 'l2cap'],
       range: 'room',
       private: true,
-      proves: 'key'
+      proves: 'key',
+      data: false
     }
     super(bt, { name: opts.name ?? 'ble', caps, modes: opts.modes })
   }

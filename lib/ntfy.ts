@@ -16,7 +16,8 @@ const CAPS: Caps = {
   range: 'internet',
   // The server reads every message.
   private: false,
-  proves: null
+  proves: null,
+  data: false
 }
 
 // A frame bigger than this is refused unread: a message is 4 KB at most.

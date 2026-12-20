@@ -13,7 +13,8 @@ export const CAPS: Caps = {
   throughput: 100,
   range: 'internet',
   private: false,
-  proves: null
+  proves: null,
+  data: false
 }
 
 // A carrier a test drives by hand: who it reaches, whether it's live, and
