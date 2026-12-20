@@ -348,11 +348,15 @@ export class RemoteCarrier extends EventEmitter {
   _apply(record: Record): void {
     if (record.type === 'message') {
       if (record.message.via !== this.network) return
+      // The proof is as the other device recorded it: trusted only because
+      // history comes from your own devices. A contact's core must not pass
+      // a proof on unless it carries what proved it, checked again here.
       this.emit('message', { ...record.message, at: record.at })
     } else if (record.type === 'carrier') {
       if (record.via !== this.network) return
       this.state = record.state
-      this.caps = record.caps
+      // Recorded before carriers said what they prove: nothing.
+      this.caps = { ...record.caps, proves: record.caps.proves ?? null }
       this._peers = { at: record.at, seen: record.peers }
       this.emit('update')
     } else if (record.ask !== null && record.ask.from === this.self) {

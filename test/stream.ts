@@ -160,7 +160,12 @@ test('a message goes over, and comes in with who sent it', async (t) => {
   t.is(sent.via, 'swarm')
   t.is(sent.address, key)
   t.ok(sent.id > 0)
-  t.alike(msg, { via: 'swarm', from: ours, text: 'on the ridge' })
+  t.alike(msg, {
+    via: 'swarm',
+    from: ours,
+    text: 'on the ridge',
+    proof: { kind: 'key', key: ours }
+  })
 })
 
 test('an action goes over as an action', async (t) => {
@@ -170,7 +175,13 @@ test('an action goes over as an action', async (t) => {
   us.send(peer({ swarm: [key] }), { text: '* dom waves', action: 'waves' })
   const [msg] = (await got) as [Incoming]
 
-  t.alike(msg, { via: 'swarm', from: ours, text: '* dom waves', action: 'waves' })
+  t.alike(msg, {
+    via: 'swarm',
+    from: ours,
+    text: '* dom waves',
+    proof: { kind: 'key', key: ours },
+    action: 'waves'
+  })
 })
 
 test('a message is sending until they say they have it, then delivered', async (t) => {

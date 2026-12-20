@@ -130,6 +130,7 @@ export default class StreamCarrier extends EventEmitter {
     this.caps = {
       ...opts.caps,
       text: text ? opts.caps.text : 0,
+      proves: text ? opts.caps.proves : null,
       replicate,
       files: replicate ? opts.caps.files : text ? opts.caps.text : 0
     }
@@ -219,7 +220,13 @@ export default class StreamCarrier extends EventEmitter {
         encoding: wire(this.caps.text),
         onmessage: (m: Wire) => {
           answer.send(m.id)
-          const msg: Incoming = { via: this.name, from: key, text: m.text }
+          // The Noise handshake proved the key at the other end.
+          const msg: Incoming = {
+            via: this.name,
+            from: key,
+            text: m.text,
+            proof: { kind: 'key', key }
+          }
           if (m.action !== '') msg.action = m.action
           this.emit('message', msg)
         }

@@ -150,6 +150,27 @@ test('peers: joins and parts move people in and out of channels', (t) => {
   t.alike(carrier.peers()[0].detail.channels, [], 'still listed, as seen before')
 })
 
+test('a line comes in with no proof: anyone can use a nick', (t) => {
+  const { carrier, irc } = on()
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m))
+
+  irc.emit('message', { from: 'petko', to: 'dom', text: 'hi', direct: true })
+
+  t.is(got[0].proof, undefined)
+  t.is(carrier.caps.proves, 'server')
+})
+
+test('a line the server says came from an account says so', (t) => {
+  const { carrier, irc } = on()
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m))
+
+  irc.emit('message', { from: 'petko', to: 'dom', text: 'hi', direct: true, account: 'petko' })
+
+  t.alike(got[0].proof, { kind: 'server', key: 'petko' })
+})
+
 test('peers: someone who spoke to us is listed with when', (t) => {
   const { c, carrier, irc } = on()
 

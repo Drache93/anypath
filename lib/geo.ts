@@ -24,7 +24,8 @@ const CAPS: Caps = {
   throughput: 10000,
   range: 'internet',
   // Anyone following the cell reads it.
-  private: false
+  private: false,
+  proves: null
 }
 
 // Bitchat's kinds: a message in a cell, and a heartbeat saying you're there.

@@ -15,7 +15,8 @@ const CAPS: Caps = {
   throughput: 4096,
   range: 'internet',
   // The server reads every message.
-  private: false
+  private: false,
+  proves: null
 }
 
 // A frame bigger than this is refused unread: a message is 4 KB at most.

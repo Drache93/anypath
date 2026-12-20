@@ -68,7 +68,8 @@ export default class WaveCarrier extends EventEmitter {
       receipts: null,
       throughput: limits?.throughput ?? BROADCAST.throughput,
       range: 'room',
-      private: false
+      private: false,
+      proves: null
     }
 
     // Anyone in earshot can play anything: what's longer than the sound

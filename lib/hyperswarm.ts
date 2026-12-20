@@ -13,7 +13,8 @@ const CAPS: Caps = {
   receipts: 'delivered',
   throughput: 1_000_000,
   range: 'internet',
-  private: true
+  private: true,
+  proves: 'key'
 }
 
 // Peers over Hyperswarm: anyone online whose key we're connected to. It

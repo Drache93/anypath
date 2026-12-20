@@ -12,7 +12,8 @@ export const CAPS: Caps = {
   receipts: null,
   throughput: 100,
   range: 'internet',
-  private: false
+  private: false,
+  proves: null
 }
 
 // A carrier a test drives by hand: who it reaches, whether it's live, and
