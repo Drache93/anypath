@@ -595,3 +595,23 @@ test('closed, it reads nothing more of the other device’s history', async (t) 
 
   t.alike(heard, ['one'])
 })
+
+test('a device no longer yours is not listened to', async (t) => {
+  const { pi, piRecorder } = pair()
+  const lost = new FakeLog<Ask>()
+  const done: number[] = []
+  piRecorder.on('done', (device, n) => {
+    if (device === 'lost') done.push(n as number)
+  })
+  const stop = piRecorder.follow(lost, 'lost')
+  pi.irc.welcome()
+  const ask = { type: 'ask', to: { irc: ['ana'] }, text: 'hi', via: 'irc', from: 'lost' }
+  await lost.append({ ...ask, id: 1, at: 1 } as never)
+  await settle()
+  t.alike(done, [1])
+
+  stop()
+  await lost.append({ ...ask, id: 2, at: 2 } as never)
+  await settle()
+  t.alike(done, [1], 'the later ask is not read')
+})

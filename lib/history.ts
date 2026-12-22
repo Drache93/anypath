@@ -122,15 +122,17 @@ export class Recorder extends EventEmitter {
 
   // Do what a device asks in its outbox, from `done`, now and as it grows.
   // `device` is whose outbox it is: an ask saying it's from anyone else is
-  // taken as from `device`, so no device can stand in for another.
-  follow(outbox: Log<Ask | Query>, device: string, done = 0): void {
+  // taken as from `device`, so no device can stand in for another. Call what
+  // it returns to stop, once the device is no longer one of yours.
+  follow(outbox: Log<Ask | Query>, device: string, done = 0): () => void {
     let reading = false
+    let stopped = false
     const read = async () => {
       if (reading) return
       reading = true
-      while (!this._closed && done < outbox.length) {
+      while (!this._closed && !stopped && done < outbox.length) {
         const ask = await outbox.get(done)
-        if (this._closed) break
+        if (this._closed || stopped) break
         done++
         if (valid(ask)) this._ask({ ...ask, from: device })
         else if (validQuery(ask)) this._query({ ...ask, from: device })
@@ -140,6 +142,10 @@ export class Recorder extends EventEmitter {
     }
     this._on(outbox, 'append', read)
     read()
+    return () => {
+      stopped = true
+      outbox.off('append', read)
+    }
   }
 
   flushed(): Promise<unknown> {
