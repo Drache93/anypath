@@ -131,7 +131,16 @@ export class Recorder extends EventEmitter {
       if (reading) return
       reading = true
       while (!this._closed && !stopped && done < outbox.length) {
-        const ask = await outbox.get(done)
+        let ask: unknown = null
+        try {
+          ask = await outbox.get(done)
+        } catch (err) {
+          if (this._closed || stopped) break
+          if (!undecodable(err)) {
+            reading = false
+            throw err
+          }
+        }
         if (this._closed || stopped) break
         done++
         if (valid(ask)) this._ask({ ...ask, from: device })
@@ -342,10 +351,18 @@ export class RemoteCarrier extends EventEmitter {
   }
 
   // The other device is no longer yours: nothing more of its history is
-  // read. The app may close the core after.
+  // read, so how a send went won't be heard, and it's failed. The app may
+  // close the core after.
   close(): void {
     this._closed = true
     this.history.off('append', this._onappend)
+    for (const sent of this._sent.values()) {
+      sent.state = 'failed'
+      sent.reason = 'INTERRUPTED'
+      this.emit('sent', sent)
+    }
+    this._sent.clear()
+    for (const answered of [...this._queries.values()]) answered({ ok: false, reason: 'OFFLINE' })
   }
 
   live(): boolean {
@@ -438,7 +455,7 @@ export class RemoteCarrier extends EventEmitter {
       record = await this.history.get(index)
     } catch (err) {
       // It came, and isn't JSON; or the core closed under the read.
-      if (err instanceof SyntaxError || this._closed) return null
+      if (undecodable(err) || this._closed) return null
       throw err
     }
     return validRecord(record) ? record : null
@@ -506,6 +523,9 @@ export class RemoteCarrier extends EventEmitter {
 // The longest text taken from another device's history: well past what any
 // carrier here carries.
 const TEXT_MAX = 65536
+// And the most someone's name or address, and how many a carrier sees.
+const NAME_MAX = 512
+const PEERS_MAX = 10_000
 
 const asText = (cap: 'native' | 'text' | null) => (cap === 'native' ? 'text' : cap)
 
@@ -535,6 +555,11 @@ function valid(ask: any): ask is Ask {
   )
 }
 
+// Hypercore's error for a block that came and isn't what the core holds.
+function undecodable(err: unknown): boolean {
+  return (err as { code?: string }).code === 'DECODING_ERROR'
+}
+
 const STATES = ['unsupported', 'unauthorized', 'off', 'connecting', 'on', 'waiting', 'failed']
 
 // A record, as it comes out of another device's history. A kind this version
@@ -552,6 +577,7 @@ function validRecord(record: any): record is Record {
       STATES.includes(record.state) &&
       typeof record.caps?.text === 'number' &&
       Array.isArray(record.peers) &&
+      record.peers.length <= PEERS_MAX &&
       record.peers.every(validSeen)
     )
   }
@@ -564,11 +590,11 @@ function validRecord(record: any): record is Record {
 function validMessage(message: any): message is Incoming {
   return (
     typeof message?.via === 'string' &&
-    typeof message.from === 'string' &&
+    named(message.from) &&
     typeof message.text === 'string' &&
     message.text.length <= TEXT_MAX &&
     text(message.to) &&
-    text(message.name) &&
+    (message.name === undefined || named(message.name)) &&
     text(message.action) &&
     text(message.id) &&
     (message.proof === undefined || typeof message.proof?.key === 'string')
@@ -578,8 +604,8 @@ function validMessage(message: any): message is Incoming {
 // `since` is null for one only known: JSON has no Infinity.
 function validSeen(seen: any): seen is Seen {
   return (
-    typeof seen?.address === 'string' &&
-    (seen.name === null || typeof seen.name === 'string') &&
+    named(seen?.address) &&
+    (seen.name === null || named(seen.name)) &&
     (seen.since === null || typeof seen.since === 'number') &&
     typeof seen.detail === 'object' &&
     seen.detail !== null &&
@@ -592,5 +618,7 @@ function validSeen(seen: any): seen is Seen {
 function validAsker(ask: any): ask is { from: string; id: number } {
   return typeof ask?.from === 'string' && Number.isInteger(ask.id)
 }
+
+const named = (value: unknown) => typeof value === 'string' && value.length <= NAME_MAX
 
 const text = (value: unknown) => value === undefined || typeof value === 'string'

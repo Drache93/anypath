@@ -1,4 +1,6 @@
 import test from 'brittle'
+import Corestore from 'corestore'
+import b4a from 'b4a'
 import AnyPath from '../index.ts'
 import IrcCarrier from '../lib/irc.ts'
 import LoraCarrier from '../lib/lora.ts'
@@ -614,4 +616,60 @@ test('a device no longer yours is not listened to', async (t) => {
   await lost.append({ ...ask, id: 2, at: 2 } as never)
   await settle()
   t.alike(done, [1], 'the later ask is not read')
+})
+
+test('a block that isn’t JSON is passed over in history and in an outbox', async (t) => {
+  const { c, pi, phonePaths, phoneRemote } = pair()
+  const store = new Corestore(await t.tmp())
+  t.teardown(() => store.close())
+  const history = store.get({ name: 'history', valueEncoding: 'json' })
+  const outbox = store.get({ name: 'outbox', valueEncoding: 'json' })
+  await history.ready()
+  await outbox.ready()
+  const raw = (name: string) => store.get({ name, valueEncoding: 'binary' })
+  await raw('history').append(b4a.from('{no'))
+  await raw('outbox').append(b4a.from('{no'))
+  await history.append({ type: 'message', at: 1, message: { via: 'irc', from: 'ana', text: 'hi' } })
+  await outbox.append({
+    from: 'phone',
+    id: 1,
+    via: 'irc',
+    address: 'ana',
+    channel: false,
+    text: 'yes'
+  })
+
+  const heard: string[] = []
+  const remote = new RemoteCarrier('irc via mac', 'irc', history, outbox, {
+    self: 'phone',
+    caps: phoneRemote.caps,
+    now: c.now
+  })
+  phonePaths.add(remote)
+  phonePaths.on('message', (msg: any) => heard.push(msg.text))
+  await remote.update()
+  t.alike(heard, ['hi'])
+
+  pi.irc.welcome()
+  const recorder = new Recorder(new AnyPath([pi.carrier], { now: c.now }), pi.history)
+  t.teardown(() => recorder.close())
+  const done = new Promise((resolve) => recorder.on('done', (_, at) => at === 2 && resolve(at)))
+  recorder.follow(outbox, 'phone')
+  t.is(await done, 2)
+})
+
+test('closed, a send whose fate it hadn’t heard is failed, and a question answered', async (t) => {
+  const { pi, phonePaths, phoneRemote, piRecorder } = pair()
+  pi.irc.welcome()
+  await piRecorder.flushed()
+  await settle()
+  piRecorder.close()
+  const sent: string[] = []
+  phonePaths.on('sent', (s: any) => sent.push(s.state + ' ' + s.reason))
+  phoneRemote.send(peer({ irc: ['ana'] }), { text: 'hello' })
+  const answer = phoneRemote.query('whois', 'ana')
+  phoneRemote.close()
+
+  t.alike(sent, ['failed INTERRUPTED'])
+  t.alike(await answer, { ok: false, reason: 'OFFLINE' })
 })
