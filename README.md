@@ -174,7 +174,7 @@ Everyone any carrier sees: `{ id, name, best, reach, since, via }`, most recentl
 
 ### Carrier constructors
 
-- `LoraCarrier(heard)`: `heard` says when each node was last heard (`since`, `any`, `toJSON`). Reaches a node the radio knows while any node is heard in the window.
+- `LoraCarrier(heard)`: `heard` says when each node was last heard (`since`, `any`, `toJSON`). Reaches a node the radio knows while any node is heard in the window. Replies and reactions are Meshtastic's own: send with `answers: { id, reaction }`, the `id` of the packet answered, through a client whose `send` takes `reply`.
 - `IrcCarrier()`: reaches anyone with a nick while logged in.
 - `HyperswarmCarrier(swarm, { modes })`: reaches whoever is connected, by public key (hex).
 - `BleCarrier(bt, { modes, pipe, maxReplicate })`: the same over ble-swarm. `pipe` sets the throughput it reports (`gatt` is slower than `l2cap`), `maxReplicate` (1 MB) the largest thing worth replicating.

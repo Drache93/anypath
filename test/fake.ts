@@ -1,5 +1,5 @@
 import EventEmitter from 'bare-events'
-import type { Caps, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from '../lib/types.ts'
+import type { Caps, CarrierState, Outgoing, Peer, Radio, Reach, Seen, Sent } from '../lib/types.ts'
 
 export const CAPS: Caps = {
   text: 100,
@@ -79,11 +79,13 @@ export function clock(start = 1000): { now: () => number; tick: (ms: number) => 
   return { now: () => time, tick: (ms) => (time += ms) }
 }
 
+type SendOpts = NonNullable<Parameters<Radio['send']>[1]>
+
 // A radio a test drives: sends are recorded, messages and acks emitted.
 export class FakeRadio extends EventEmitter {
   id: string
   nodes?: Map<number, { user: unknown }>
-  sent: { text: string; opts: { to?: number; id?: number; wantAck?: boolean; channel?: number } }[]
+  sent: { text: string; opts: NonNullable<Parameters<Radio['send']>[1]> }[]
 
   constructor() {
     super()
@@ -91,10 +93,7 @@ export class FakeRadio extends EventEmitter {
     this.sent = []
   }
 
-  send(
-    text: string,
-    opts: { to?: number; id?: number; wantAck?: boolean; channel?: number } = {}
-  ): boolean {
+  send(text: string, opts: SendOpts = {}): boolean {
     this.sent.push({ text, opts })
     return true
   }
