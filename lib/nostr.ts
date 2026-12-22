@@ -106,6 +106,9 @@ export default class NostrCarrier extends EventEmitter {
   known: (pub: string) => boolean
   // The only relays what we send someone may go to, or null for every one.
   only: (pub: string) => string[] | null
+  // Relays that get a copy of what we send someone besides, which counts for
+  // nothing: they may read it there, or not.
+  too: (pub: string) => string[]
   // Whether a relay is for those `only` names it for, and nobody else.
   aside: (url: string) => boolean
   strangerLimit: number
@@ -132,6 +135,7 @@ export default class NostrCarrier extends EventEmitter {
       now?: () => number
       known?: (pub: string) => boolean
       only?: (pub: string) => string[] | null
+      too?: (pub: string) => string[]
       aside?: (url: string) => boolean
       strangerLimit?: number
       // Ask relays only for wraps from this time on (seconds).
@@ -148,6 +152,7 @@ export default class NostrCarrier extends EventEmitter {
     this.now = opts.now ?? Date.now
     this.known = opts.known ?? (() => false)
     this.only = opts.only ?? (() => null)
+    this.too = opts.too ?? (() => [])
     this.aside = opts.aside ?? (() => false)
     this.strangerLimit = opts.strangerLimit ?? 10
     this.publicKey = pure.getPublicKey(secret)
@@ -244,8 +249,8 @@ export default class NostrCarrier extends EventEmitter {
     return this._for(this.only(keys[0])).length > 0 ? 'now' : 'maybe'
   }
 
-  // `relays`: to these only, whatever `only` says.
-  send(peer: Peer, out: Outgoing, opts: { relays?: string[] } = {}): Sent {
+  // `relays`: to these only, whatever `only` says, with a copy to `too`.
+  send(peer: Peer, out: Outgoing, opts: { relays?: string[]; too?: string[] } = {}): Sent {
     const sent: Sent = {
       id: this._nextId++,
       via: this.name,
@@ -262,7 +267,11 @@ export default class NostrCarrier extends EventEmitter {
     if (keys.length === 0) return fail(sent, 'NO_KEY')
     const only = opts.relays ?? this.only(keys[0])
     const relays = this._for(only)
-    if (relays.length === 0) return fail(sent, only === null ? 'NOSTR_OFFLINE' : 'RELAY_OFFLINE')
+    const copies = opts.relays === undefined ? this.too(keys[0]) : (opts.too ?? [])
+    const others = this._for(copies).filter((relay) => !relays.includes(relay))
+    if (relays.length === 0 && others.length === 0) {
+      return fail(sent, only === null ? 'NOSTR_OFFLINE' : 'RELAY_OFFLINE')
+    }
     const size = data === null ? b4a.byteLength(text) : b4a.byteLength(data.type + data.body)
     if (size > this.caps.text) return fail(sent, 'TOO_LONG')
 
@@ -279,6 +288,9 @@ export default class NostrCarrier extends EventEmitter {
     )
     const wrap = nip59.createWrap(nip59.createSeal(rumor, this._secret, sent.address), sent.address)
     sent.ref = rumor.id
+    for (const relay of others) relay.socket.write(JSON.stringify(['EVENT', wrap]))
+    // It may reach them by a copy, but nothing says it does.
+    if (relays.length === 0) return fail(sent, 'RELAY_OFFLINE')
     this._pending.set(wrap.id, { sent, left: relays.length })
     for (const relay of relays) {
       relay.waiting.add(wrap.id)

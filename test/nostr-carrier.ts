@@ -767,3 +767,34 @@ test('sent again as written then, it is the same message to whoever gets both', 
     ]
   )
 })
+
+test('a copy to a relay they may not read reaches them there, and never counts as sent', async (t) => {
+  const me = keys()
+  const ivan = keys()
+  const home = new FakeRelay('wss://home.test')
+  const open = new FakeRelay('wss://open.test')
+  const carrier = new NostrCarrier(me.secret, {
+    only: () => [open.url],
+    too: () => [home.url]
+  })
+  carrier.attach(home.url, home.connect())
+  await settle()
+  t.is(carrier.reaches(peer({ nostr: [ivan.pub] })), 'maybe')
+  const alone = carrier.send(peer({ nostr: [ivan.pub] }), { text: 'hi' })
+  await settle()
+  t.is(alone.state, 'failed')
+  t.is(alone.reason, 'RELAY_OFFLINE')
+  t.is(home.events.length, 1)
+
+  carrier.attach(open.url, open.connect())
+  await settle()
+  const both = carrier.send(peer({ nostr: [ivan.pub] }), { text: 'hi' })
+  await settle()
+  t.is(both.state, 'sent')
+  t.is(home.events[1].id, open.events[0].id, 'the same wrap, so it comes in once')
+
+  // Named for one message: no copy but those named with it.
+  carrier.send(peer({ nostr: [ivan.pub] }), { text: 'hi' }, { relays: [open.url] })
+  await settle()
+  t.is(home.events.length, 2)
+})
