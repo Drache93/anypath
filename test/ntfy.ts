@@ -19,13 +19,18 @@ function setup(topics = [ALERTS, PI]) {
 
 // A carrier on that server, as the app makes one each run, handing back what
 // the last one said to save.
-function start(server: FakeNtfy, topics: string[], state?: NtfyState) {
+function start(
+  server: FakeNtfy,
+  topics: string[],
+  state?: NtfyState,
+  { now = () => server.time * 1000 } = {}
+) {
   const carrier = new NtfyCarrier(
     {
       open: (url) => server.open(url),
       publish: (url, text) => server.publish(url, text)
     },
-    { now: () => server.time * 1000, state }
+    { now, state }
   )
   for (const topic of topics) carrier.follow(topic)
   return carrier
@@ -375,4 +380,77 @@ test('an unfollowed topic is forgotten in what is saved', async (t) => {
   await settle()
   carrier.unfollow(ALERTS)
   t.alike(carrier.toJSON(), {})
+})
+
+test('a connection dropped while catching up loses nothing, even after a live message', async (t) => {
+  const { server, carrier } = setup([ALERTS])
+  await settle()
+  const state = carrier.toJSON()
+  for (const socket of [...server.sockets]) socket.destroy()
+  await settle()
+
+  server.time += 1000
+  const missed = server.post('alerts', 'missed')
+  server.messages.pop() // not sent yet
+  server.time += 1000
+  const next = start(server, [ALERTS], state)
+  const got: string[] = []
+  next.on('message', (m: any) => got.push(m.text))
+  await settle()
+  server.post('alerts', 'live')
+  await settle()
+  t.alike(got, ['live'])
+
+  server.sockets[0].destroy()
+  await settle()
+  server.messages.unshift(missed)
+  next.reconnect(SERVER)
+  await settle()
+  t.alike(got, ['live', 'missed'], 'and the live one is not said twice')
+})
+
+test("our own message stays ours after a restart when the server's clock is ahead", async (t) => {
+  const server = new FakeNtfy(SERVER)
+  const ahead = { now: () => (server.time - 120) * 1000 }
+  const carrier = start(server, [ALERTS], undefined, ahead)
+  await settle()
+  const socket = server.sockets[0]
+  server.time += 200
+  socket.wants = () => false // the echo never came
+  carrier.send(peer({ ntfy: [ALERTS] }, true), { text: 'mine' })
+  await settle()
+  socket.wants = () => true
+  server.time += 90
+  server.post('alerts', 'theirs')
+  await settle()
+
+  const again = start(server, [ALERTS], carrier.toJSON(), ahead)
+  const got: string[] = []
+  again.on('message', (m: any) => got.push(m.text))
+  await settle()
+  t.alike(got, [])
+})
+
+test("messages keep coming after the server's clock is put back", async (t) => {
+  const { server, carrier } = setup([ALERTS])
+  await settle()
+  const { got } = await restart(server, carrier, [ALERTS], () => {
+    server.time -= 3600
+  })
+  server.post('alerts', 'still here')
+  await settle()
+  t.alike(
+    got.map((m) => m.text),
+    ['still here']
+  )
+})
+
+test('a topic with a name objects have too starts from when it was followed', async (t) => {
+  const { server, carrier } = setup([ALERTS])
+  await settle()
+  server.post('constructor', 'old')
+  const { got } = await restart(server, carrier, [ALERTS, SERVER + '/constructor'], () => {
+    server.time += 100
+  })
+  t.alike(got, [])
 })

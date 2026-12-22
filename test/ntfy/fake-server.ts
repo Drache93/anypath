@@ -50,7 +50,10 @@ export default class FakeNtfy {
   }
 
   // The app's HTTP publisher, for the carrier.
-  async publish(url: string, body: string): Promise<{ status: number; id: string | null }> {
+  async publish(
+    url: string,
+    body: string
+  ): Promise<{ status: number; id: string | null; time?: number }> {
     await Promise.resolve()
     if (this.status !== 200) return { status: this.status, id: null }
     const topic = new URL(url).pathname.slice(1)
@@ -59,7 +62,7 @@ export default class FakeNtfy {
       for (const s of this.sockets) if (s.wants(m)) s.send(m)
       await new Promise((resolve) => setTimeout(resolve, 0))
     }
-    return { status: 200, id: m.id }
+    return { status: 200, id: m.id, time: m.time }
   }
 
   // A message from anyone else, as if published by another client.
