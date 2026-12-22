@@ -416,6 +416,20 @@ test('data goes out as its own sealed kind, which chat clients pass over', async
   t.is(rumor.content, '{"seq":1}')
 })
 
+test('a data wrap looks like a message from outside: only its p tag', async (t) => {
+  const { relay, carrier } = await setup()
+  const ivan = keys()
+  carrier.send(peer({ nostr: [ivan.pub] }), { text: 'hi' })
+  carrier.send(peer({ nostr: [ivan.pub] }), {
+    text: '',
+    data: { type: 'ekho/keys', body: '{"seq":1}' }
+  })
+  await settle()
+  const [message, data] = relay.events.filter((e) => e.kind === 1059)
+  t.alike(message.tags, [['p', ivan.pub]])
+  t.alike(data.tags, [['p', ivan.pub]])
+})
+
 test('data to us comes in, proven by its sender key', async (t) => {
   const { relay, carrier, me } = await setup()
   const ana = keys()
