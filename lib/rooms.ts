@@ -57,7 +57,8 @@ export interface RoomsState {
 // Small sealed records shared by everyone who holds a room's secret. A record
 // has a slot, a name the app picks, and the newest in a slot replaces the one
 // before. Each author has slots of their own, which nobody else can write;
-// a shared slot is everyone's, and only those the app names are taken.
+// a shared slot is everyone's. Only slots the app names are taken, so nobody
+// in the room can fill it with what no one reads.
 //
 // A record is an event signed by its author, sealed inside one signed by a
 // key from the room's secret. Both carry the same date, and the inner one
@@ -82,14 +83,17 @@ export default class Rooms extends EventEmitter {
   _rooms: Map<string, Room>
   _byKey: Map<string, Room>
   _shared: Set<string>
+  // Null for any.
+  _own: Set<string> | null
   // Saved records of rooms not followed yet.
   _state: Map<string, unknown[]>
 
   // `author`: the Nostr secret key your records are signed with. `shared`:
-  // the shared slots a room has.
+  // the shared slots a room has. `own`: the slots each author may have of
+  // their own; any, if not given.
   constructor(
     author: Uint8Array,
-    opts: { shared?: string[]; now?: () => number; state?: RoomsState } = {}
+    opts: { shared?: string[]; own?: string[]; now?: () => number; state?: RoomsState } = {}
   ) {
     super()
 
@@ -98,6 +102,7 @@ export default class Rooms extends EventEmitter {
 
     this._author = author
     this._shared = new Set(opts.shared)
+    this._own = opts.own === undefined ? null : new Set(opts.own)
     this._rooms = new Map()
     this._byKey = new Map()
     this._state = new Map(Object.entries(opts.state ?? {}))
@@ -172,7 +177,8 @@ export default class Rooms extends EventEmitter {
   put(id: string, slot: string, data: Uint8Array, opts: { shared?: boolean } = {}): void {
     if (data.byteLength > RECORD) throw new Error('Record too big: ' + data.byteLength)
     if (b4a.byteLength(slot) > SLOT) throw new Error('Slot name too long: ' + slot)
-    if (opts.shared && !this._shared.has(slot)) throw new Error('Not a shared slot: ' + slot)
+    const place = { slot, shared: opts.shared === true }
+    if (!this._takes(place)) throw new Error('Not a slot of this room: ' + slot)
     const name = opts.shared ? shared(slot) : owned(this.publicKey, slot)
     this._put(this._rooms.get(id)!, name, data, 0)
   }
@@ -205,7 +211,7 @@ export default class Rooms extends EventEmitter {
     const held = open(room, event)
     if (held === null) return null
     if (event.created_at > this._latest(before !== undefined)) return false
-    if (held.shared && !this._shared.has(held.slot)) return false
+    if (!this._takes(held)) return false
     room.records.set(event.tags[0][1], held)
     this._trim(room)
     if (room.records.get(event.tags[0][1]) !== held) return false
@@ -232,6 +238,10 @@ export default class Rooms extends EventEmitter {
     if (held === undefined || held.author !== this.publicKey) return
     if (after >= this._seconds() + AHEAD) return
     this._put(room!, nameOf(held), held.data, after + 1)
+  }
+
+  _takes({ slot, shared }: { slot: string; shared: boolean }): boolean {
+    return shared ? this._shared.has(slot) : this._own === null || this._own.has(slot)
   }
 
   _seconds(): number {
@@ -289,7 +299,7 @@ export default class Rooms extends EventEmitter {
     if (!isRecord(event) || event.pubkey !== room.publicKey) return
     const held = open(room, event)
     if (held === null) return
-    if (held.shared && !this._shared.has(held.slot)) return
+    if (!this._takes(held)) return
     if (event.created_at <= this._latest(true)) {
       room.records.set(event.tags[0][1], held)
     } else if (held.author === this.publicKey) {

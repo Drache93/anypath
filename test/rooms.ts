@@ -316,3 +316,35 @@ const MADE = {
     'AqON12vQoA+IojsARmWHd0WwYMmUIe19jm2WC8lD4nfQm3YMQPFiXOE5/LZ0KabdpiV5GMDxKPT787lrNV1SLF14AX2EcspEMefHHDmfGZcVAKdrVa9ZY8wsmpmsXezbeAEP9izT+si1bVGpfstCIbTKuBVIlZaKYOf22gt3Vy7llOnryuzPmlffX7uiCSpH9tEv967JCd58eioF1Ge6rDYG16Cz2pq8YAlqD6MfukhpHFh49SAiXEpgnvXX6Ubh74trdYi7s16s+JvNUpNdCjLZ0Bw8ekvf8NChLuS8coBHUrtjhlNploOJJOhnXtsZygdwhbMdJ1vVy1W9NXPPMP1i2lwgNt+4B0mZHV82+sWTV+p3PNGlMBEtQs6xLyzSHyszV+YeFs09/q0VgLuaXihipKaT2CnzotIbAIp3xyDD07toimQwh9K+PsILdQte8gnldYg09fgpl45Cxq7S+UfoldxD1fvA1Em14hMBTFiNQVoR6dNerDNt3o27mW1E3iRylEwwHtRWfpWz+Df3WmpLDIIJpROofT3UoRopw2VbT40jFjqRh4w8bi55FTiYxked1tgGBysyJZ7Nf1+GtHrcRT83RO73u/7OJKMuKV7bXZbGSaLRjFAz5oEfnoCwGJqIEa9EKbqjW799pxNalOWZDSgCV9pfYA3pcMqh9oyZ4vc=',
   sig: '8b01468e934a8c29e45d4bc317cd392ecaf7813f96e07e5a364930c1979161ca2376773d69455ccc8e6a0e95ba5965a6ea0c6611ad27e08897e7c358a16d7a05'
 }
+
+test('only the slots the app names are taken, from anyone', (t) => {
+  const opts = { shared: ['picture'], own: ['card'], now: clock(NOW).now }
+  const ana = new Rooms(ANA, opts)
+  ana.follow('home', SECRET)
+  t.exception(() => ana.put('home', 'junk', b4a.from('mine')), /Not a slot/)
+
+  // One that takes any slot fills the room.
+  const boyan = member(BOYAN)
+  boyan.put('home', 'junk', b4a.from('his'))
+  boyan.put('home', 'card', b4a.from('boyan'))
+  boyan.put('home', 'picture', b4a.from('a cat'), { shared: true })
+  t.alike(pass(boyan, ana), [false, true, true])
+  t.alike(
+    ana
+      .records('home')
+      .map((r) => r.slot)
+      .sort(),
+    ['card', 'picture']
+  )
+
+  // Kept from a run that took any.
+  const again = new Rooms(ANA, { ...opts, state: copy(boyan.toJSON()) })
+  again.follow('home', SECRET)
+  t.alike(
+    again
+      .records('home')
+      .map((r) => r.slot)
+      .sort(),
+    ['card', 'picture']
+  )
+})
