@@ -131,7 +131,16 @@ export class Recorder extends EventEmitter {
       if (reading) return
       reading = true
       while (!this._closed && !stopped && done < outbox.length) {
-        const ask = await outbox.get(done)
+        let ask: unknown = null
+        try {
+          ask = await outbox.get(done)
+        } catch (err) {
+          if (this._closed || stopped) break
+          if (!undecodable(err)) {
+            reading = false
+            throw err
+          }
+        }
         if (this._closed || stopped) break
         done++
         if (valid(ask)) this._ask({ ...ask, from: device })
@@ -295,7 +304,9 @@ export class RemoteCarrier extends EventEmitter {
   _next: number
   _reading: boolean
   _resumed: boolean
+  _closed: boolean
   _tail: Promise<unknown>
+  _onappend: () => void
 
   // `self`: this device, as the device that stays on names it.
   constructor(
@@ -332,9 +343,26 @@ export class RemoteCarrier extends EventEmitter {
     this._next = this.now()
     this._reading = false
     this._resumed = this.read === 0
+    this._closed = false
     this._tail = Promise.resolve()
+    this._onappend = () => this.update()
 
-    history.on('append', () => this.update())
+    history.on('append', this._onappend)
+  }
+
+  // The other device is no longer yours: nothing more of its history is
+  // read, so how a send went won't be heard, and it's failed. The app may
+  // close the core after.
+  close(): void {
+    this._closed = true
+    this.history.off('append', this._onappend)
+    for (const sent of this._sent.values()) {
+      sent.state = 'failed'
+      sent.reason = 'INTERRUPTED'
+      this.emit('sent', sent)
+    }
+    this._sent.clear()
+    for (const answered of [...this._queries.values()]) answered({ ok: false, reason: 'OFFLINE' })
   }
 
   live(): boolean {
@@ -409,26 +437,41 @@ export class RemoteCarrier extends EventEmitter {
     return this._peers.seen.map((s) => ({ ...s, carrier: this.name, since: s.since + ago }))
   }
 
-  // Read what's new in history. Resolves once caught up.
   // Picking up from `start`: the carrier's state is in the last record of it
   // before there, already read in an earlier run, not in anything after.
   async _resume(): Promise<void> {
     this._resumed = true
-    for (let i = this.read - 1; i >= 0; i--) {
-      const record = await this.history.get(i)
-      if (record.type === 'carrier' && record.via === this.network) return this._apply(record)
+    for (let i = this.read - 1; i >= 0 && !this._closed; i--) {
+      const record = await this._get(i)
+      if (record?.type === 'carrier' && record.via === this.network) return this._apply(record)
     }
   }
 
+  // The record at `index`, or null if it isn't one. Another device wrote it,
+  // so it's checked, and one bad record never stops the rest from being read.
+  async _get(index: number): Promise<Record | null> {
+    let record: unknown
+    try {
+      record = await this.history.get(index)
+    } catch (err) {
+      // It came, and isn't JSON; or the core closed under the read.
+      if (undecodable(err) || this._closed) return null
+      throw err
+    }
+    return validRecord(record) ? record : null
+  }
+
+  // Read what's new in history. Resolves once caught up.
   async update(): Promise<void> {
-    if (this._reading) return
+    if (this._reading || this._closed) return
     this._reading = true
     try {
       if (!this._resumed && this.history.length >= this.read) await this._resume()
-      while (this.read < this.history.length) {
-        const record = await this.history.get(this.read)
+      while (!this._closed && this.read < this.history.length) {
+        const record = await this._get(this.read)
+        if (this._closed) return
         this.read++
-        this._apply(record)
+        if (record !== null) this._apply(record)
         this.emit('read', this.read)
       }
     } finally {
@@ -477,6 +520,13 @@ export class RemoteCarrier extends EventEmitter {
   }
 }
 
+// The longest text taken from another device's history: well past what any
+// carrier here carries.
+const TEXT_MAX = 65536
+// And the most someone's name or address, and how many a carrier sees.
+const NAME_MAX = 512
+const PEERS_MAX = 10_000
+
 const asText = (cap: 'native' | 'text' | null) => (cap === 'native' ? 'text' : cap)
 
 // An ask, as it comes out of another device's outbox: checked before it's
@@ -504,3 +554,71 @@ function valid(ask: any): ask is Ask {
     (ask.action === undefined || typeof ask.action === 'string')
   )
 }
+
+// Hypercore's error for a block that came and isn't what the core holds.
+function undecodable(err: unknown): boolean {
+  return (err as { code?: string }).code === 'DECODING_ERROR'
+}
+
+const STATES = ['unsupported', 'unauthorized', 'off', 'connecting', 'on', 'waiting', 'failed']
+
+// A record, as it comes out of another device's history. A kind this version
+// doesn't know isn't one.
+function validRecord(record: any): record is Record {
+  if (typeof record?.at !== 'number') return false
+  if (record.type === 'message') return validMessage(record.message)
+  if (record.type === 'sent') {
+    const { sent, ask } = record
+    return typeof sent?.state === 'string' && (ask === null || validAsker(ask))
+  }
+  if (record.type === 'carrier') {
+    return (
+      typeof record.via === 'string' &&
+      STATES.includes(record.state) &&
+      typeof record.caps?.text === 'number' &&
+      Array.isArray(record.peers) &&
+      record.peers.length <= PEERS_MAX &&
+      record.peers.every(validSeen)
+    )
+  }
+  if (record.type === 'answer') {
+    return validAsker(record.ask) && typeof record.answer?.ok === 'boolean'
+  }
+  return false
+}
+
+function validMessage(message: any): message is Incoming {
+  return (
+    typeof message?.via === 'string' &&
+    named(message.from) &&
+    typeof message.text === 'string' &&
+    message.text.length <= TEXT_MAX &&
+    text(message.to) &&
+    (message.name === undefined || named(message.name)) &&
+    text(message.action) &&
+    text(message.id) &&
+    (message.proof === undefined || typeof message.proof?.key === 'string')
+  )
+}
+
+// `since` is null for one only known: JSON has no Infinity.
+function validSeen(seen: any): seen is Seen {
+  return (
+    named(seen?.address) &&
+    (seen.name === null || named(seen.name)) &&
+    (seen.since === null || typeof seen.since === 'number') &&
+    typeof seen.detail === 'object' &&
+    seen.detail !== null &&
+    (seen.detail.channels === undefined ||
+      (Array.isArray(seen.detail.channels) &&
+        seen.detail.channels.every((c: unknown) => typeof c === 'string')))
+  )
+}
+
+function validAsker(ask: any): ask is { from: string; id: number } {
+  return typeof ask?.from === 'string' && Number.isInteger(ask.id)
+}
+
+const named = (value: unknown) => typeof value === 'string' && value.length <= NAME_MAX
+
+const text = (value: unknown) => value === undefined || typeof value === 'string'
