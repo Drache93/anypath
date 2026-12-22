@@ -378,10 +378,14 @@ export default class NostrCarrier extends EventEmitter {
     // and now if it says nothing a date can be: a relay that held it while
     // the other side couldn't reach one hands it over late. Not `at`, which
     // says it came from another device's history.
-    // The rumor's id, as its sender's `Sent.ref` says: only what a rumor
-    // claims, checked against nothing, so the app matches it only within
-    // what this sender wrote.
-    const id = typeof rumor.id === 'string' ? rumor.id : undefined
+    // The rumor's id, as its sender's `Sent.ref` says: worked out from what
+    // it holds, never taken from what it claims.
+    let id: string | undefined
+    try {
+      id = pure.getEventHash(rumor)
+    } catch {
+      id = undefined
+    }
     const date = typeof rumor.created_at === 'number' ? Math.floor(rumor.created_at) * 1000 : NaN
     const written = Number.isFinite(date) ? Math.max(0, Math.min(date, this.now())) : this.now()
     if (type !== undefined && type !== null) {
