@@ -55,7 +55,7 @@ export interface NtfyState {
     since: number | null
     // Each topic, and when it was followed.
     topics: Record<string, number | null>
-    // Message ids since then, each with when it was sent.
+    // The last message ids seen, each with when it was sent.
     seen: [string, number][]
   }
 }
@@ -254,11 +254,11 @@ export default class NtfyCarrier extends EventEmitter {
   toJSON(): NtfyState {
     const state: NtfyState = {}
     for (const { origin, since, topics, seen } of this._servers.values()) {
-      const from = (since ?? 0) - LATE
       state[origin] = {
         since,
         topics: Object.fromEntries(topics),
-        seen: [...seen].filter(([, time]) => time >= from).slice(-KEEP)
+        // However old: a server's clock put back brings `since` back too.
+        seen: [...seen].slice(-KEEP)
       }
     }
     return state
@@ -363,7 +363,7 @@ export default class NtfyCarrier extends EventEmitter {
     // Never from later than now, or a wrong date would skip what's next.
     // Nor from a live message just after opening: it can come ahead of what
     // was missed, which would be lost if the connection dropped then.
-    if (time < server.opened || time >= server.opened + LATE) {
+    if (server.open && (time < server.opened || time >= server.opened + LATE)) {
       server.since = Math.max(server.since ?? 0, Math.min(time, this._seconds()))
     }
     if (server.seen.has(m.id)) return

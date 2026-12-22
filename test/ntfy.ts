@@ -454,3 +454,47 @@ test('a topic with a name objects have too starts from when it was followed', as
   })
   t.alike(got, [])
 })
+
+test("a server's clock put back, then right again, repeats nothing after a restart", async (t) => {
+  const { server, carrier } = setup([ALERTS])
+  await settle()
+  for (const text of ['one', 'two', 'three']) {
+    server.time += 1000
+    server.post('alerts', text)
+  }
+  await settle()
+  const { carrier: next, got } = await restart(server, carrier, [ALERTS], () => {
+    server.time -= 2500
+  })
+  server.time += 2600
+  server.sockets[0].destroy()
+  await settle()
+  next.reconnect(SERVER)
+  await settle()
+  t.alike(got, [])
+})
+
+test('a live message ahead of the server saying it is open loses nothing missed', async (t) => {
+  const { server, carrier } = setup([ALERTS])
+  await settle()
+  const state = carrier.toJSON()
+  for (const socket of [...server.sockets]) socket.destroy()
+  await settle()
+  server.time += 1000
+  const missed = server.post('alerts', 'missed')
+  server.messages.pop() // not sent yet
+  server.time += 1000
+
+  const next = start(server, [ALERTS], state)
+  const got: string[] = []
+  next.on('message', (m: any) => got.push(m.text))
+  const live = server.post('alerts', 'live', { silent: true })
+  server.sockets[0].emit('data', JSON.stringify(live))
+  server.sockets[0].destroy()
+  await settle()
+
+  server.messages.unshift(missed)
+  next.reconnect(SERVER)
+  await settle()
+  t.alike(got, ['live', 'missed'])
+})
