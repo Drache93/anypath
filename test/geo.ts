@@ -478,6 +478,77 @@ test('watching the same cells again asks relays nothing new', async (t) => {
   t.is(relay.frames('REQ').length, asked)
 })
 
+test('a cell dropped and watched again is counted anew', async (t) => {
+  const { relay, carrier } = await setup()
+  const one = said('one', { cell: 'sx2wn' })
+  carrier.watch(['sx2wn'])
+  await settle()
+  relay.inject(one)
+  relay.inject(one)
+  await settle()
+  t.is(carrier.activity('sx2wn').messages, 1, 'a second copy is not counted')
+
+  carrier.watch([])
+  carrier.watch(['sx2wn'])
+  relay.inject(one)
+  await settle()
+  t.alike(carrier.activity('sx2wn'), { here: 1, messages: 1, last: 1_700_000_000_000 })
+})
+
+test('following a cell watched before brings its messages in, once', async (t) => {
+  const { relay, carrier } = await setup()
+  const got: unknown[] = []
+  carrier.on('message', (m) => got.push((m as { text: string }).text))
+  const one = said('one', { cell: 'sx2wn' })
+  carrier.watch(['sx2wn'])
+  await settle()
+  relay.inject(one)
+  await settle()
+  t.alike(got, [])
+
+  carrier.follow('sx2wn')
+  relay.inject(one)
+  relay.inject(one)
+  await settle()
+  t.alike(got, ['one'])
+  t.is(carrier.activity('sx2wn').messages, 1)
+
+  carrier.unfollow('sx2wn')
+  carrier.watch([])
+  carrier.follow('sx2wn')
+  relay.inject(one)
+  await settle()
+  t.alike(got, ['one'], 'not again after leaving and coming back')
+  t.is(carrier.activity('sx2wn').messages, 1)
+})
+
+test('a relay kept aside hears only of the cells watched', async (t) => {
+  const { relay, carrier } = await setup()
+  const other = new FakeRelay('wss://aside.example.org')
+  carrier.aside([other.url])
+  carrier.attach(other.url, other.connect())
+  await settle()
+  t.is(other.frames('REQ').length, 0, 'nothing watched, nothing asked')
+
+  carrier.watch(['sx2wn'])
+  await settle()
+  const [, , filter] = other.frames('REQ').at(-1) as [string, string, any]
+  t.alike(filter['#g'], ['sx2wn'], 'never told the ones followed')
+  carrier.announce()
+  const sent = carrier.send(peer({ geo: [SOFIA] }), { text: 'hi' })
+  await settle()
+  t.is(other.frames('EVENT').length, 0, 'nor sent presence or messages')
+  t.is(relay.frames('EVENT').length, 2)
+  t.is(sent.state, 'sent')
+
+  carrier.detach(relay.url)
+  t.is(carrier.state, 'off', 'it carries nothing')
+  carrier.aside([])
+  await settle()
+  t.alike((other.frames('REQ').at(-1) as any)[2]['#g'], [SOFIA, 'sx2wn'], 'an ordinary one now')
+  t.is(carrier.state, 'on')
+})
+
 test('activity is kept while a cell is followed or watched, and dropped after', async (t) => {
   const { relay, carrier } = await setup()
   carrier.follow('sx2wn')
