@@ -102,9 +102,11 @@ export interface Incoming {
   // The name they gave, where the carrier carries one.
   name?: string
   // When it was said, if not just now: set when it comes from another
-  // device's history (lib/history.ts), and by Nostr, from the date its
-  // sender signed inside the seal.
+  // device's history (lib/history.ts).
   at?: number
+  // When its sender says they wrote it, where a carrier knows: Nostr's
+  // date signed inside the seal. Never later than when it came in.
+  written?: number
   // The carrier's own name for it, the same however often it arrives,
   // where it has one (lib/log.ts: the log and index).
   id?: string
