@@ -54,6 +54,10 @@ export interface Outgoing {
   // emoji. Other carriers leave it out, so there the app writes what's
   // answered into `text`.
   answers?: { id: number; reaction?: boolean }
+  // When it was written (ms), where that isn't now: one that waited, or is
+  // sent again. On Nostr it's then the same message, with the same id, for
+  // whoever gets both.
+  written?: number
   // For the app, not a person: sent instead of `text` by carriers whose
   // caps say `data`, and passed over by chat clients.
   data?: Data
@@ -87,6 +91,10 @@ export interface Sent {
   // The message's own id where the network names one, the same the
   // recipient gets as `Incoming.id`: Nostr's rumor id.
   ref?: string
+  // The kind of link it first went over from here, as the app named it, on
+  // a carrier that takes several (lib/log.ts): with two up, another may get
+  // it there first. Absent until it goes, or when that isn't known.
+  link?: string
 }
 
 // A message that came in over a carrier.
@@ -113,9 +121,14 @@ export interface Incoming {
   // The carrier's own name for it, the same however often it arrives,
   // where it has one (lib/log.ts: the log and index).
   id?: string
+  // The kind of link that brought it, as the app named it, on a carrier
+  // that takes several (lib/log.ts). Absent when that isn't known.
+  link?: string
   // Said before we were listening, and passed on now: what a relay replays
   // from the last hour when a channel is followed.
   old?: boolean
+  // On Nostr, the relay the first copy came from.
+  relay?: string
   // What proved who sent it, where something did: the key that signed it or
   // that only the sender could write with, or the account the server says
   // sent it. Absent when the carrier can't tell: the name is only a claim.

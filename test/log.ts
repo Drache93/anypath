@@ -1,5 +1,6 @@
 import test from 'brittle'
 import b4a from 'b4a'
+import EventEmitter from 'bare-events'
 import Corestore from 'corestore'
 import NoiseSecretStream from '@hyperswarm/secret-stream'
 import LogCarrier, { LOGS, logKey } from '../lib/log.ts'
@@ -18,14 +19,14 @@ async function device(t: any, name: string, opts = {}) {
 type Device = Awaited<ReturnType<typeof device>>
 
 // Two devices in range: one encrypted connection, handed to both carriers.
-async function connect(a: Device, b: Device) {
+async function connect(a: Device, b: Device, link?: string) {
   const x = new NoiseSecretStream(true, null, { keyPair: a.keyPair })
   const y = new NoiseSecretStream(false, null, { keyPair: b.keyPair })
   for (const s of [x, y, x.rawStream, y.rawStream]) s.on('error', () => {})
   x.rawStream.pipe(y.rawStream).pipe(x.rawStream)
   await Promise.all([x.opened, y.opened])
-  a.carrier.add(x as never)
-  b.carrier.add(y as never)
+  a.carrier.add(x as never, undefined, { link })
+  b.carrier.add(y as never, undefined, { link })
   return () => {
     x.destroy()
     y.destroy()
@@ -340,6 +341,121 @@ test('a link whose device the app proved carries its logs, and its having them i
   await Promise.all([a.carrier.close(), b.carrier.close()])
   x.destroy()
   y.destroy()
+})
+
+test('a message says which kind of link carried it, both ways', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const waiting = a.carrier.send(to('b'), { text: 'one' })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  t.absent(waiting.link, 'nothing carried it yet')
+
+  // Each link in turn, with the other gone.
+  for (const link of ['bluetooth', 'internet']) {
+    const arrived: Promise<Incoming> = next(b.carrier, 'message')
+    const delivered: Promise<Sent> = next(a.carrier, 'sent', (s) => s.state === 'delivered')
+    if (link === 'internet') a.carrier.send(to('b'), { text: 'two' })
+    const hangUp = await connect(a, b, link)
+    t.is((await arrived).link, link)
+    t.is((await delivered).link, link)
+    const gone = next(a.carrier, 'update', () => !a.carrier.live())
+    hangUp()
+    await gone
+  }
+})
+
+test('with two links up, a message says one of them', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const hangUps = [await connect(a, b, 'bluetooth'), await connect(a, b, 'internet')]
+  const names = ['bluetooth', 'internet']
+  for (const text of ['one', 'two', 'three']) {
+    const arrived: Promise<Incoming> = next(b.carrier, 'message')
+    const delivered: Promise<Sent> = next(a.carrier, 'sent', (s) => s.state === 'delivered')
+    a.carrier.send(to('b'), { text })
+    t.ok(names.includes((await arrived).link!))
+    t.ok(names.includes((await delivered).link!))
+  }
+  for (const hangUp of hangUps) hangUp()
+})
+
+// A link as the carrier sees it, for cores that move no blocks themselves.
+function wire(key: string) {
+  return Object.assign(new EventEmitter(), { remotePublicKey: b4a.from(key, 'hex') })
+}
+
+test('a block read before its download is said still says its link', async (t) => {
+  const cores = new Map<string, FakeCore>()
+  const carrier = new LogCarrier(new FakeStore('b', cores), b4a.alloc(32, 'b'), { answer: 60_000 })
+  const theirs = new FakeCore(b4a.alloc(32, 7))
+  const log = b4a.toString(theirs.key, 'hex')
+  cores.set(log, theirs)
+  // What Ana writes, in the shape her own carrier gives it.
+  const ana = new LogCarrier(new FakeStore('a', cores), b4a.alloc(32, 'a'), { answer: 60_000 })
+  ana.follow('b', { logs: [], devices: [] })
+  const mine = core(cores, (await ana.mine('b')).key)
+  const written = next(ana, 'update', () => mine.length === 1)
+  ana.send(fake('b'), { text: 'hi' })
+  await written
+
+  const stream = wire('ff')
+  carrier.add(stream as never, undefined, { link: 'bluetooth' })
+  carrier.follow('a', { logs: [{ key: log, encryption: '00'.repeat(32) }], devices: ['ff'] })
+  await carrier.ready()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const arrived: Promise<Incoming> = next(carrier, 'message')
+  theirs.append(mine.blocks[0])
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  theirs.emit('download', 0, 1, { stream })
+  t.is((await arrived).link, 'bluetooth')
+  await Promise.all([ana.close(), carrier.close()])
+})
+
+test('a block that went before its append was done is delivered, with its link', async (t) => {
+  const cores = new Map<string, FakeCore>()
+  const carrier = new LogCarrier(new FakeStore('a', cores), b4a.alloc(32, 'a'), { answer: 60_000 })
+  carrier.follow('b', { logs: [], devices: ['ff'] })
+  const mine = core(cores, (await carrier.mine('b')).key)
+  const stream = wire('ff')
+  carrier.add(stream as never, undefined, { link: 'internet' })
+  mine.once('append', () => mine.emit('upload', 0, 1, { stream }))
+  const delivered: Promise<Sent> = next(carrier, 'sent', (s) => s.state === 'delivered')
+  carrier.send(fake('b'), { text: 'hi' })
+  t.is((await delivered).link, 'internet')
+  await carrier.close()
+})
+
+test('passed on by a device of your own, it keeps the link it first went over', async (t) => {
+  const cores = new Map<string, FakeCore>()
+  const carrier = new LogCarrier(new FakeStore('a', cores), b4a.alloc(32, 'a'), { answer: 60_000 })
+  carrier.follow('b', { logs: [], devices: ['ff'], own: ['ee', 'dd'] })
+  const mine = core(cores, (await carrier.mine('b')).key)
+  const [laptop, tablet] = [wire('ee'), wire('dd')]
+  carrier.add(laptop as never, undefined, { link: 'internet' })
+  carrier.add(tablet as never, undefined, { link: 'bluetooth' })
+  const written = next(carrier, 'update', () => mine.length === 1)
+  const sent = carrier.send(fake('b'), { text: 'hi' })
+  await written
+  mine.emit('upload', 0, 1, { stream: laptop })
+  mine.emit('upload', 0, 1, { stream: tablet })
+  t.is(sent.state, 'relayed')
+  t.is(sent.link, 'internet')
+  await carrier.close()
+})
+
+test('a link the app gave no name has none', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const hangUp = await connect(a, b)
+  const arrived: Promise<Incoming> = next(b.carrier, 'message')
+  const delivered: Promise<Sent> = next(a.carrier, 'sent', (s) => s.state === 'delivered')
+  a.carrier.send(to('b'), { text: 'hi' })
+  t.absent('link' in (await arrived))
+  t.absent('link' in (await delivered))
+  hangUp()
 })
 
 test('sent before a restart, delivered after it under the same id', async (t) => {
