@@ -261,7 +261,6 @@ export default class NostrCarrier extends EventEmitter {
       next: []
     }
     const keys = peer.addresses[this.name] ?? []
-    const text = out.action === undefined ? out.text : '/me ' + out.action
     const data = out.data ?? null
 
     if (keys.length === 0) return fail(sent, 'NO_KEY')
@@ -272,20 +271,13 @@ export default class NostrCarrier extends EventEmitter {
     if (relays.length === 0 && others.length === 0) {
       return fail(sent, only === null ? 'NOSTR_OFFLINE' : 'RELAY_OFFLINE')
     }
-    const size = data === null ? b4a.byteLength(text) : b4a.byteLength(data.type + data.body)
+    const size = data === null ? b4a.byteLength(said(out)) : b4a.byteLength(data.type + data.body)
     if (size > this.caps.text) return fail(sent, 'TOO_LONG')
 
     sent.address = keys[0]
     // Data is sealed like a message, as application data (NIP-78), which
     // chat clients pass over.
-    // A message as NIP-17 makes one, by hand so its rumor's id is known:
-    // the same id the recipient gets, whichever way it reaches them.
-    const rumor = nip59.createRumor(
-      data === null
-        ? { kind: 14, content: text, tags: [['p', sent.address]], ...dated(out.written) }
-        : { kind: DATA, content: data.body, tags: [['d', data.type]], ...dated(out.written) },
-      this._secret
-    )
+    const rumor = this._rumor(sent.address, out)
     const wrap = nip59.createWrap(nip59.createSeal(rumor, this._secret, sent.address), sent.address)
     sent.ref = rumor.id
     for (const relay of others) relay.socket.write(JSON.stringify(['EVENT', wrap]))
@@ -297,6 +289,24 @@ export default class NostrCarrier extends EventEmitter {
       relay.socket.write(JSON.stringify(['EVENT', wrap]))
     }
     return sent
+  }
+
+  // The rumor id a message with this date goes by, sent or not: for an app to
+  // carry it another way under the id it would come in with here.
+  ref(peer: Peer, out: Outgoing & { written: number }): string {
+    return this._rumor(peer.addresses[this.name][0], out).id
+  }
+
+  // A message as NIP-17 makes one, by hand so its rumor's id is known: the
+  // same id the recipient gets, whichever way it reaches them.
+  _rumor(to: string, out: Outgoing) {
+    const data = out.data ?? null
+    return nip59.createRumor(
+      data === null
+        ? { kind: 14, content: said(out), tags: [['p', to]], ...dated(out.written) }
+        : { kind: DATA, content: data.body, tags: [['d', data.type]], ...dated(out.written) },
+      this._secret
+    )
   }
 
   // Everyone who wrote to us since we started.
@@ -510,6 +520,11 @@ function isWrap(event: any, to: string): event is Event {
     Array.isArray(event.tags) &&
     event.tags.some((t: unknown) => Array.isArray(t) && t[0] === 'p' && t[1] === to)
   )
+}
+
+// The words it goes out as: an action the way chat clients write one.
+function said(out: Outgoing): string {
+  return out.action === undefined ? out.text : '/me ' + out.action
 }
 
 // A rumor's date, in seconds, where it isn't now.
