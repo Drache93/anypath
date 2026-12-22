@@ -1,0 +1,160 @@
+import '#nostr-globals'
+import test from 'brittle'
+import b4a from 'b4a'
+import c from 'compact-encoding'
+import Protomux from 'protomux'
+import NoiseSecretStream from '@hyperswarm/secret-stream'
+import Rooms, { label } from '../lib/rooms.ts'
+import RoomLinks from '../lib/rooms-link.ts'
+import { clock } from './fake.ts'
+
+const NOW = 1_700_000_000_000
+const SECRET = b4a.alloc(32, 1)
+const OTHER = b4a.alloc(32, 2)
+const SHARED = { shared: true }
+const cat = b4a.from('a cat')
+
+async function pair(t: any): Promise<[any, any]> {
+  const a = new NoiseSecretStream(true)
+  const b = new NoiseSecretStream(false)
+  a.rawStream.pipe(b.rawStream).pipe(a.rawStream)
+  a.on('error', () => {})
+  b.on('error', () => {})
+  t.teardown(() => {
+    a.destroy()
+    b.destroy()
+  })
+  await Promise.all([a.opened, b.opened])
+  return [a, b]
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 50))
+
+function member(author: number, secrets: Record<string, Uint8Array> = { home: SECRET }) {
+  const rooms = new Rooms(b4a.alloc(32, author), { now: clock(NOW).now })
+  const links = new RoomLinks(rooms, (id) => secrets[id])
+  for (const id of Object.keys(secrets)) rooms.follow(id, secrets[id])
+  return { rooms, links, secrets }
+}
+
+const picture = (rooms: Rooms, id = 'home') => {
+  const found = rooms.get(id, 'picture', SHARED)
+  return found === null ? null : b4a.toString(found.data)
+}
+
+test('with no relay, both sides end up with the same records', async (t) => {
+  const ana = member(3)
+  const boyan = member(4)
+  ana.rooms.put('home', 'picture', cat, SHARED)
+  boyan.rooms.put('home', 'profile', b4a.from('boyan'))
+  const [a, b] = await pair(t)
+  ana.links.add(a)
+  boyan.links.add(b)
+  await settle()
+  t.is(picture(boyan.rooms), 'a cat')
+  t.is(ana.rooms.records('home').length, 2)
+  t.is(ana.links.linked('home'), 1)
+
+  boyan.rooms.put('home', 'picture', b4a.from('a dog'), SHARED)
+  await settle()
+  t.is(picture(ana.rooms), 'a dog', 'and a change goes at once')
+})
+
+test('passed on through someone in the middle', async (t) => {
+  const [ana, boyan, vera] = [member(3), member(4), member(5)]
+  const [a, b1] = await pair(t)
+  const [b2, v] = await pair(t)
+  ana.links.add(a)
+  boyan.links.add(b1)
+  boyan.links.add(b2)
+  vera.links.add(v)
+  await settle()
+  ana.rooms.put('home', 'picture', cat, SHARED)
+  await settle()
+  t.is(picture(vera.rooms), 'a cat')
+  t.is(vera.rooms.get('home', 'picture', SHARED)?.author, ana.rooms.publicKey)
+})
+
+test('someone outside the room gets nothing', async (t) => {
+  const ana = member(3)
+  const eve = member(4, { home: OTHER })
+  ana.rooms.put('home', 'picture', cat, SHARED)
+  const [a, b] = await pair(t)
+  ana.links.add(a)
+  eve.links.add(b)
+  await settle()
+  t.is(ana.links.linked('home'), 0)
+  t.is(eve.rooms.records('home').length, 0)
+})
+
+test('sending back the name of a channel proves nothing', async (t) => {
+  const ana = member(3)
+  ana.rooms.put('home', 'picture', cat, SHARED)
+  const [a, b] = await pair(t)
+  const got: Uint8Array[] = []
+  let closed = false
+  const mux = Protomux.from(b)
+  // Opens whatever it's asked for, and answers with the proof it was sent.
+  mux.pair({ protocol: 'anypath/rooms/1' }, () => {})
+  const name = label(
+    label(SECRET, 'anypath room link'),
+    'name ' + b4a.toString(a.handshakeHash, 'hex')
+  )
+  const channel = mux.createChannel({
+    protocol: 'anypath/rooms/1',
+    id: name,
+    onclose: () => (closed = true)
+  })
+  const proof = channel.addMessage({ encoding: c.raw, onmessage: (d: Uint8Array) => proof.send(d) })
+  for (let i = 0; i < 2; i++) {
+    channel.addMessage({ encoding: c.raw, onmessage: (d: Uint8Array) => got.push(d) })
+  }
+  channel.open()
+  ana.links.add(a)
+  await settle()
+  t.ok(closed)
+  t.is(got.length, 0)
+})
+
+test('a room joined while linked starts at once, one left stops', async (t) => {
+  const ana = member(3, { home: SECRET, club: OTHER })
+  const boyan = member(4)
+  ana.rooms.put('club', 'picture', cat, SHARED)
+  const [a, b] = await pair(t)
+  ana.links.add(a)
+  boyan.links.add(b)
+  await settle()
+  t.is(ana.links.linked('club'), 0)
+  boyan.secrets.club = OTHER
+  boyan.rooms.follow('club', OTHER)
+  await settle()
+  t.is(picture(boyan.rooms, 'club'), 'a cat')
+  boyan.rooms.unfollow('club')
+  await settle()
+  t.is(ana.links.linked('club'), 0)
+  t.is(ana.links.linked('home'), 1)
+})
+
+test('rubbish from a member closes the room, not the link', async (t) => {
+  const ana = member(3)
+  const [a, b] = await pair(t)
+  const key = label(SECRET, 'anypath room link')
+  const hash = b4a.toString(b.handshakeHash, 'hex')
+  let closed = false
+  const channel = Protomux.from(b).createChannel({
+    protocol: 'anypath/rooms/1',
+    id: label(key, 'name ' + hash),
+    onclose: () => (closed = true)
+  })
+  const [proof, , event] = [0, 1, 2].map(() =>
+    channel.addMessage({ encoding: c.raw, onmessage: () => {} })
+  )
+  channel.open()
+  ana.links.add(a)
+  proof.send(label(key, 'b ' + hash))
+  for (let i = 0; i < 10; i++) event.send(b4a.from('{"rubbish":' + i + '}'))
+  await settle()
+  t.ok(closed)
+  t.absent(a.destroyed)
+  t.is(ana.links.linked('home'), 0)
+})

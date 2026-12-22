@@ -75,6 +75,31 @@ The numbers come from each carrier's `caps`, and the Bluetooth and sound ones ar
 - **Log** carries a conversation as a set of Hypercores, one written by each device in it: two people, someone's several devices, or a room of many. Every device in the conversation follows all of them, and every connection the app hands over replicates them, Bluetooth now, Hyperswarm too. So any two devices of the conversation that come close bring each other up to date with everything either has seen: messages spread through a room, or across your devices in passing, with nobody outside the conversation needed. A message written while apart waits and goes when someone is near. Each device answers what it read with an entry of its own, so `delivered` comes back however the logs travelled. Each log is encrypted with its own key, handed to the others by a private path (in person, say).
 - **Sound** goes through [wave-replicator](https://github.com/holepunchto/wave-replicator): an inaudible broadcast, Morse that people can hear, or small cores replicated over the air. Nobody knows who's listening, so it only ever reaches a room, and only `maybe`.
 
+Beside the carriers, `anypath/rooms` keeps small sealed records, up to 16 KB each, for everyone who holds a room's secret:
+
+```js
+import Rooms from 'anypath/rooms'
+import RoomRelays from 'anypath/rooms/nostr'
+import RoomLinks from 'anypath/rooms/link'
+
+// author: your Nostr secret key. state: what toJSON() gave last run.
+const rooms = new Rooms(author, { state })
+rooms.on('record', (id, { slot, data, author, shared, at }) => {})
+rooms.follow('home', secret) // 32 bytes everyone in the room has
+rooms.put('home', 'picture', data, { shared: true }) // anyone may replace it
+rooms.put('home', 'profile', data) // only you may
+
+const relays = new RoomRelays(rooms)
+relays.attach(url, socket) // a relay's WebSocket, which the app closes
+setInterval(() => relays.check(), 60_000)
+
+const links = new RoomLinks(rooms, (id) => secret)
+swarm.on('connection', (conn) => links.add(conn))
+swarm.join(rooms.topic(secret))
+```
+
+Either path is enough. Relays hold records for people who are never online together; links need no relay. Records travel as they were signed, so everyone settles on the same newest one whichever way it came. Without the secret a record is one unknown key with sealed data, and a link shows only that some room is there. Each record is signed by its author, and nobody else in the room can change it, replay an old one or pass it off as from another room. Anyone who ever had the secret can read what's shared under it.
+
 ## Usage
 
 ```js

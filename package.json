@@ -17,6 +17,9 @@
     "./log": "./lib/log.ts",
     "./nostr": "./lib/nostr.ts",
     "./ntfy": "./lib/ntfy.ts",
+    "./rooms": "./lib/rooms.ts",
+    "./rooms/nostr": "./lib/rooms-nostr.ts",
+    "./rooms/link": "./lib/rooms-link.ts",
     "./geo": "./lib/geo.ts",
     "./geohash": "./lib/geohash.ts"
   },

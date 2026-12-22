@@ -22,30 +22,34 @@ Don't relitigate these without the user.
 8. **History is peer to peer: one core per device.** Each device's `Recorder` appends what its own carriers do to its own core; the others replicate it and read it from where they stopped (`RemoteCarrier`). No device has a special role, every carrier stays usable on every device, and `AnyPath` emits a message once even when it's both heard here and in another core. History is accepted only from a core whose key your state already knows, as `docs/history.md` sets out. No bouncer or server history, and no replaying a client's events.
 9. **Carriers report what proved a sender, never who it is.** `Incoming.proof` is the key that signed the message or that only its sender writes with (`key`), or the account an IRC server names (`server`); absent when the name is only a claim (IRC nicks, radio names, bridges, Bitchat places, ntfy). Deciding a key belongs to a person is the app's, from keys it got in person.
 10. **Data for the app rides the carriers that prove a sender.** `Outgoing.data` (`caps.data`: Nostr as sealed kind 30078, the log carrier as trailing entry fields older readers skip) carries what an app says to itself on another device, with the same `proof` as a message; acting on it is the app's, only when that proof is a key it already trusts. `AnyPath.send` routes data only to carriers with `caps.data`. The body carries its own order (relays replay), and delivered means replicated, not understood.
+11. **A room's secret is enough to share in it, and the author's signature says who wrote it.** `Rooms` (`lib/rooms.ts`) isn't a carrier: it keeps small sealed records, newest per slot, for everyone holding the secret. Each record is signed by its author inside an event signed by the room's key, both with the same date and the inner one naming the room and slot, so a member can't replay, move or fake another's. Records are passed on exactly as signed, over relays (`RoomRelays`) and direct links (`RoomLinks`) alike, so neither is needed and everyone settles by the relays' own rule. The keys derived from the secret are pinned by a test vector. A link sends nothing before the other side proves it holds the secret for its own end of that link.
 
 ## Layout
 
-| Path                | What it is                                                                                                            |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `index.ts`          | `AnyPath`: carriers, options, route, send, peers                                                                      |
-| `lib/types.ts`      | `Carrier`, `Caps`, `Peer`, `Sent`, `Seen`, and the `Radio`, `Irc`, `Heard` slices                                     |
-| `lib/lora.ts`       | Meshtastic, through a bare-meshtastic `Client`                                                                        |
-| `lib/irc.ts`        | IRC, through any client with the `Irc` shape                                                                          |
-| `lib/stream.ts`     | `StreamCarrier`: messages on a protomux channel, connections for replication                                          |
-| `lib/hyperswarm.ts` | `StreamCarrier` with Hyperswarm's caps                                                                                |
-| `lib/ble.ts`        | `StreamCarrier` with ble-swarm's caps                                                                                 |
-| `lib/nostr.ts`      | Nostr direct messages (NIP-17) over relays, through a socket slice                                                    |
-| `lib/nostr/`        | The web globals nostr-tools needs, loaded on Bare only (`#nostr-globals`)                                             |
-| `lib/geo.ts`        | Bitchat's location channels: public chat in a geohash cell over Nostr, a key per cell                                 |
-| `lib/geohash.ts`    | Geohash cells: valid, centre, level, and the relays Bitchat uses for a cell                                           |
-| `lib/ntfy.ts`       | ntfy topics as channels: one WebSocket per server, publishing over HTTPS, through the app's opener and publisher      |
-| `lib/log.ts`        | `LogCarrier`: a conversation as a set of replicated Hypercores, one per device in it                                  |
-| `lib/wave.ts`       | Sound: broadcast, Morse and a small-core replicator                                                                   |
-| `lib/history.ts`    | `Recorder` (a device's carriers into its own core) and `RemoteCarrier` (another device's carrier, read from its core) |
-| `docs/history.md`   | History from trusted devices, then trusted contacts: design and trust rules                                           |
-| `test/`             | brittle tests, one file per module; `test/fake.ts` holds the fakes                                                    |
-| `modules.d.ts`      | Types for dependencies that have none                                                                                 |
-| `assets/logo.svg`   | The logo, used by the README                                                                                          |
+| Path                 | What it is                                                                                                            |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `index.ts`           | `AnyPath`: carriers, options, route, send, peers                                                                      |
+| `lib/types.ts`       | `Carrier`, `Caps`, `Peer`, `Sent`, `Seen`, and the `Radio`, `Irc`, `Heard` slices                                     |
+| `lib/lora.ts`        | Meshtastic, through a bare-meshtastic `Client`                                                                        |
+| `lib/irc.ts`         | IRC, through any client with the `Irc` shape                                                                          |
+| `lib/stream.ts`      | `StreamCarrier`: messages on a protomux channel, connections for replication                                          |
+| `lib/hyperswarm.ts`  | `StreamCarrier` with Hyperswarm's caps                                                                                |
+| `lib/ble.ts`         | `StreamCarrier` with ble-swarm's caps                                                                                 |
+| `lib/nostr.ts`       | Nostr direct messages (NIP-17) over relays, through a socket slice                                                    |
+| `lib/nostr/`         | The web globals nostr-tools needs, loaded on Bare only (`#nostr-globals`)                                             |
+| `lib/geo.ts`         | Bitchat's location channels: public chat in a geohash cell over Nostr, a key per cell                                 |
+| `lib/rooms.ts`       | Small sealed records shared by everyone who holds a room's secret                                                     |
+| `lib/rooms-nostr.ts` | Those records kept on Nostr relays, through the app's sockets                                                         |
+| `lib/rooms-link.ts`  | Those records over direct links, with no relay                                                                        |
+| `lib/geohash.ts`     | Geohash cells: valid, centre, level, and the relays Bitchat uses for a cell                                           |
+| `lib/ntfy.ts`        | ntfy topics as channels: one WebSocket per server, publishing over HTTPS, through the app's opener and publisher      |
+| `lib/log.ts`         | `LogCarrier`: a conversation as a set of replicated Hypercores, one per device in it                                  |
+| `lib/wave.ts`        | Sound: broadcast, Morse and a small-core replicator                                                                   |
+| `lib/history.ts`     | `Recorder` (a device's carriers into its own core) and `RemoteCarrier` (another device's carrier, read from its core) |
+| `docs/history.md`    | History from trusted devices, then trusted contacts: design and trust rules                                           |
+| `test/`              | brittle tests, one file per module; `test/fake.ts` holds the fakes                                                    |
+| `modules.d.ts`       | Types for dependencies that have none                                                                                 |
+| `assets/logo.svg`    | The logo, used by the README                                                                                          |
 
 ## Conventions
 
