@@ -100,6 +100,8 @@ interface Reader {
   again: boolean
   // A read again later, after a block that didn't come.
   retry: ReturnType<typeof setTimeout> | null
+  // The kind of link each block not read yet came over, by index.
+  links: Map<number, string>
 }
 
 interface Conversation {
@@ -120,8 +122,8 @@ interface Connection extends EventEmitter {
   remotePublicKey: Uint8Array
 }
 
-// The replicating peer a block was uploaded to.
-interface Uploaded {
+// The replicating peer a block went to or came from.
+interface Transfer {
   stream?: unknown
   remotePublicKey?: Uint8Array
 }
@@ -169,6 +171,8 @@ export default class LogCarrier extends EventEmitter {
   // The device each connection was added for, which may not be the key
   // its handshake used.
   _devices: WeakMap<object, string>
+  // The kind of link each connection is, where the app said.
+  _links: WeakMap<object, string>
   _state: LogState
   // Sent messages by conversation and index in your log.
   _pending: Map<string, Sent>
@@ -204,6 +208,7 @@ export default class LogCarrier extends EventEmitter {
     this._conversations = new Map()
     this._connections = new Map()
     this._devices = new WeakMap()
+    this._links = new WeakMap()
     const state = opts.state
     this._state = {
       positions: { ...state?.positions },
@@ -256,7 +261,7 @@ export default class LogCarrier extends EventEmitter {
 
     if (known === undefined) {
       this._conversations.set(id, conversation)
-      mine.on('upload', (index, _, peer) => this._onupload(id, index as number, peer as Uploaded))
+      mine.on('upload', (index, _, peer) => this._onupload(id, index as number, peer as Transfer))
       mine
         .ready()
         .then(() => this._resume(id))
@@ -314,13 +319,20 @@ export default class LogCarrier extends EventEmitter {
 
   // A connection from any carrier that replicates, to the device with
   // `key` (the connection's own key unless the app proved another): only
-  // the logs of conversations that device is in go over it.
-  add(conn: Connection, key: Uint8Array = conn.remotePublicKey): void {
+  // the logs of conversations that device is in go over it. `link` is what
+  // the app calls this kind of connection: each message it carries, either
+  // way, says so.
+  add(
+    conn: Connection,
+    key: Uint8Array = conn.remotePublicKey,
+    opts: { link?: string } = {}
+  ): void {
     const device = b4a.toString(key, 'hex')
     const conns = this._connections.get(device) ?? new Set()
     conns.add(conn)
     this._connections.set(device, conns)
     this._devices.set(conn, device)
+    if (opts.link !== undefined) this._links.set(conn, opts.link)
     for (const conversation of this._conversations.values()) {
       if (conversation.devices.has(device) || conversation.own.has(device)) {
         this._replicate(conversation, conn)
@@ -488,8 +500,12 @@ export default class LogCarrier extends EventEmitter {
       own: log.own === true,
       running: false,
       again: false,
-      retry: null
+      retry: null,
+      links: new Map()
     }
+    core.on('download', (index, _, peer) =>
+      this._ondownload(reader, index as number, peer as Transfer)
+    )
     core.on('append', () => this._read(id, reader))
     core.on('peer-add', () => this._read(id, reader))
     core
@@ -536,6 +552,8 @@ export default class LogCarrier extends EventEmitter {
         }
         if (this._conversations.get(id)?.theirs.get(key) !== reader) break
         this._state.positions[key] = index + 1
+        const link = reader.links.get(index)
+        reader.links.delete(index)
         let entry: Entry
         try {
           entry = decode(block, this.max)
@@ -553,6 +571,7 @@ export default class LogCarrier extends EventEmitter {
           direct: true,
           at: Math.min(entry.at, this.now())
         }
+        if (link !== undefined) msg.link = link
         if (entry.type !== '') {
           msg.text = ''
           msg.data = { type: entry.type, body: entry.body }
@@ -623,11 +642,25 @@ export default class LogCarrier extends EventEmitter {
     this.emit('update')
   }
 
+  // A block of theirs came: over which kind of link, until it's read. The
+  // first one brought it, if two did.
+  _ondownload(reader: Reader, index: number, peer: Transfer): void {
+    const link = this._linkOf(peer)
+    if (link === undefined || reader.links.has(index)) return
+    if (index >= (this._state.positions[reader.key] ?? 0)) reader.links.set(index, link)
+  }
+
+  _linkOf(peer: Transfer): string | undefined {
+    return peer.stream ? this._links.get(peer.stream as object) : undefined
+  }
+
   // A block of yours went to a device: one of theirs has that message.
-  _onupload(id: string, index: number, peer: Uploaded): void {
+  _onupload(id: string, index: number, peer: Transfer): void {
     const sent = this._pending.get(id + ':' + index)
     const conversation = this._conversations.get(id)
     if (sent === undefined || conversation === undefined) return
+    const link = this._linkOf(peer)
+    if (link !== undefined) sent.link = link
     const device =
       (peer.stream ? this._devices.get(peer.stream as object) : undefined) ??
       (peer.remotePublicKey ? b4a.toString(peer.remotePublicKey, 'hex') : null)

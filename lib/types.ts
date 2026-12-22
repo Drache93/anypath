@@ -87,6 +87,9 @@ export interface Sent {
   // The message's own id where the network names one, the same the
   // recipient gets as `Incoming.id`: Nostr's rumor id.
   ref?: string
+  // The kind of link it went over from here, as the app named it, on a
+  // carrier that takes several (lib/log.ts). Absent until it goes.
+  link?: string
 }
 
 // A message that came in over a carrier.
@@ -113,6 +116,9 @@ export interface Incoming {
   // The carrier's own name for it, the same however often it arrives,
   // where it has one (lib/log.ts: the log and index).
   id?: string
+  // The kind of link that brought it, as the app named it, on a carrier
+  // that takes several (lib/log.ts).
+  link?: string
   // Said before we were listening, and passed on now: what a relay replays
   // from the last hour when a channel is followed.
   old?: boolean

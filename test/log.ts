@@ -18,14 +18,14 @@ async function device(t: any, name: string, opts = {}) {
 type Device = Awaited<ReturnType<typeof device>>
 
 // Two devices in range: one encrypted connection, handed to both carriers.
-async function connect(a: Device, b: Device) {
+async function connect(a: Device, b: Device, link?: string) {
   const x = new NoiseSecretStream(true, null, { keyPair: a.keyPair })
   const y = new NoiseSecretStream(false, null, { keyPair: b.keyPair })
   for (const s of [x, y, x.rawStream, y.rawStream]) s.on('error', () => {})
   x.rawStream.pipe(y.rawStream).pipe(x.rawStream)
   await Promise.all([x.opened, y.opened])
-  a.carrier.add(x as never)
-  b.carrier.add(y as never)
+  a.carrier.add(x as never, undefined, { link })
+  b.carrier.add(y as never, undefined, { link })
   return () => {
     x.destroy()
     y.destroy()
@@ -340,6 +340,57 @@ test('a link whose device the app proved carries its logs, and its having them i
   await Promise.all([a.carrier.close(), b.carrier.close()])
   x.destroy()
   y.destroy()
+})
+
+test('a message says which kind of link carried it, both ways', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const waiting = a.carrier.send(to('b'), { text: 'one' })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  t.absent(waiting.link, 'nothing carried it yet')
+
+  // Each link in turn, with the other gone.
+  for (const link of ['bluetooth', 'internet']) {
+    const arrived: Promise<Incoming> = next(b.carrier, 'message')
+    const delivered: Promise<Sent> = next(a.carrier, 'sent', (s) => s.state === 'delivered')
+    if (link === 'internet') a.carrier.send(to('b'), { text: 'two' })
+    const hangUp = await connect(a, b, link)
+    t.is((await arrived).link, link)
+    t.is((await delivered).link, link)
+    const gone = next(a.carrier, 'update', () => !a.carrier.live())
+    hangUp()
+    await gone
+  }
+})
+
+test('with two links up, a message says the one that brought it', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const hangUps = [await connect(a, b, 'bluetooth'), await connect(a, b, 'internet')]
+  for (const text of ['one', 'two', 'three']) {
+    const arrived: Promise<Incoming> = next(b.carrier, 'message')
+    const delivered: Promise<Sent> = next(a.carrier, 'sent', (s) => s.state === 'delivered')
+    a.carrier.send(to('b'), { text })
+    const { link } = await arrived
+    t.ok(link === 'bluetooth' || link === 'internet')
+    t.is((await delivered).link, link, 'the same at both ends')
+  }
+  for (const hangUp of hangUps) hangUp()
+})
+
+test('a link the app gave no name has none', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const hangUp = await connect(a, b)
+  const arrived: Promise<Incoming> = next(b.carrier, 'message')
+  const delivered: Promise<Sent> = next(a.carrier, 'sent', (s) => s.state === 'delivered')
+  a.carrier.send(to('b'), { text: 'hi' })
+  t.absent('link' in (await arrived))
+  t.absent('link' in (await delivered))
+  hangUp()
 })
 
 test('sent before a restart, delivered after it under the same id', async (t) => {
