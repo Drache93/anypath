@@ -241,3 +241,21 @@ test('a phone reached by push gets the answer there', async (t) => {
   t.alike(all.phone.got, ['fine'])
   machine.close()
 })
+
+test('with the clock here behind, an old message that looks new is not run', async (t) => {
+  const all = await setup(t)
+  all.phone.say('x')
+  const words = { restart: ['echo', 'ran'] }
+  const first = listen(all, words)
+  await first.machine.open()
+  first.machine.close()
+  all.phone.say('restart')
+  await settle()
+  const then = all.now()
+  all.server.time += 7200
+  const { machine } = listen({ ...all, now: () => then }, words)
+  await until(() => all.phone.got.some((text) => /clock/.test(text)))
+  t.absent(all.phone.got.includes('ran'))
+  t.ok(all.phone.got.some((text) => /my clock is wrong/.test(text)))
+  machine.close()
+})

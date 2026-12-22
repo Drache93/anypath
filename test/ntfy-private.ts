@@ -254,3 +254,17 @@ test('in AnyPath the same words said twice both arrive', async (t) => {
   await settle()
   t.is(got.length, 2)
 })
+
+test('the server says how far off our clock is, and again as time goes on', async (t) => {
+  const server = new FakeNtfy(SERVER)
+  const me = person('upa')
+  let behind = 7200
+  const { carrier } = start(server, me, {}, { now: () => (server.time - behind) * 1000 })
+  t.is(carrier.skew(SERVER), 0)
+  await settle()
+  t.is(carrier.skew(SERVER), 7200_000)
+  behind = 0
+  server.sockets[0].send({ event: 'keepalive', time: server.time })
+  await settle()
+  t.is(carrier.skew(SERVER), 0)
+})

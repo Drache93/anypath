@@ -1,3 +1,4 @@
+import { APART } from './machine.ts'
 import Problem from './problem.ts'
 import { matches, tidy } from './words.ts'
 import type { Incoming } from 'anypath'
@@ -15,9 +16,6 @@ interface Question {
 }
 
 const NAME = 'ask'
-// How far ahead of ours their clock may be. Past that there's no telling how
-// old a message is.
-export const AHEAD = 2 * 60_000
 
 // Ask someone and wait for their answer: the choice they picked, or what
 // they wrote if there are none. Null if none came in `timeout` ms. One
@@ -40,6 +38,11 @@ export async function ask(
   await lock.wait()
   try {
     await machine.open()
+    if (machine.clockOff()) {
+      throw new Problem(
+        "This machine's clock is wrong, so it can't tell a new answer from an old one."
+      )
+    }
     const answers = (lock.read()?.answers ?? []).slice(-20)
     lock.write({ to: person.key, choices, answers })
 
@@ -147,7 +150,7 @@ class Answer {
     } else if (msg.at <= this._asked) {
       // Before they could have read it, so about something else.
       this._say('That is dated before my question. Please answer again, or check your clock.')
-    } else if (msg.at > this.machine.now() + AHEAD) {
+    } else if (msg.at > this.machine.now() + APART) {
       this._say("I can't take that: my clock and yours are too far apart.")
     } else {
       this._give({ id: msg.id, text })

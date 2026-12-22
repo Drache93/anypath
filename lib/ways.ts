@@ -104,5 +104,5 @@ function isKey(text: unknown, length: number): boolean {
 export function cleanName(name: string): string {
   const shown = name.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, '').trim()
   // By whole letters, so as not to leave half of one.
-  return [...shown].slice(0, 40).join('')
+  return [...shown].slice(0, 40).join('').trim()
 }

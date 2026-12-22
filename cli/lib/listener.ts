@@ -1,6 +1,7 @@
 import EventEmitter from 'bare-events'
 import { parseHello } from 'anypath/ways'
-import { AHEAD, isAnswer, waiting } from './asking.ts'
+import { isAnswer, waiting } from './asking.ts'
+import { APART } from './machine.ts'
 import { run } from './run.ts'
 import { matches } from './words.ts'
 import type { Incoming } from 'anypath'
@@ -77,6 +78,13 @@ export default class Listener extends EventEmitter {
       const known = [...waiting(this.home, person.key), ...this.words.map((w) => w.word)]
       return this._tell(person, 'I only know: ' + known.join(', '))
     }
+    if (this.machine.clockOff()) {
+      this.emit('log', word.word + ' not run: the clock here is wrong')
+      return this._tell(
+        person,
+        "I did nothing: my clock is wrong, so I can't tell how old that is."
+      )
+    }
     const age = this.machine.now() - msg.at!
     if (age > STALE) {
       this.emit('log', word.word + ' from ' + person.name + ' came too late, not run')
@@ -91,7 +99,7 @@ export default class Listener extends EventEmitter {
       )
     }
 
-    if (age < -AHEAD) {
+    if (age < -APART) {
       this.emit('log', word.word + ' from ' + person.name + ' is dated in the future, not run')
       return this._tell(person, 'I did nothing: my clock and yours are too far apart.')
     }

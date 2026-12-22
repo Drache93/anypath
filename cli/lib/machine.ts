@@ -17,6 +17,9 @@ const REASONS: Record<string, string> = {
   TOO_LONG: 'it is too long for one message'
 }
 
+// How far apart two clocks may be, ours and the server's or a person's.
+export const APART = 2 * 60_000
+
 // This machine on ntfy: its inbox followed, and followed again after a drop,
 // and messages to the people it's linked with.
 //
@@ -83,6 +86,12 @@ export default class Machine extends EventEmitter {
       }, timeout)
       this.on('update', onupdate)
     })
+  }
+
+  // Whether our clock is too far from the server's to tell how old a message
+  // is: a small computer's can start hours behind after a power cut.
+  clockOff(): boolean {
+    return Math.abs(this.carrier.skew(this._server)) > APART
   }
 
   // Null once the server has it, else why not, in words.

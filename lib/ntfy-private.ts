@@ -124,6 +124,11 @@ export default class PrivateNtfyCarrier extends EventEmitter {
     this._inbox.reconnect(server)
   }
 
+  // How far the inbox server's clock is ahead of ours, in ms.
+  skew(server: string): number {
+    return this._inbox.skew(server)
+  }
+
   // Stop following the inbox.
   close(): void {
     for (const { address } of this._inbox.peers()) this._inbox.unfollow(address)

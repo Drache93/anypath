@@ -156,3 +156,11 @@ test('ask: a word that listen runs cannot be a choice', async (t) => {
   const asking = ask(machine, person, 'Now?', { choices: ['restart'], timeout: 50 })
   await t.exception(asking, /commands\.json/)
 })
+
+test('ask: with the clock here wrong, it does not ask', async (t) => {
+  const { server, home, net, phone, person } = await start(t)
+  const machine = new Machine(home, net, { now: () => (server.time - 3600) * 1000, follow: true })
+  await t.exception(ask(machine, person, 'Go?', { timeout: 50 }), /clock is wrong/)
+  t.is(phone.got.length, 0)
+  machine.close()
+})

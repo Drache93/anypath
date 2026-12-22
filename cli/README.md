@@ -63,7 +63,7 @@ Runs a program when you send its word, and sends back what it said. The words ar
 }
 ```
 
-Each word runs exactly what's listed, never through a shell, and nothing else from your message reaches it. One runs at a time, for up to `timeout` seconds (60). A message more than five minutes old isn't run, nor one dated in the future, which means one of the two clocks is wrong. None is ever run twice. Out of time, the program itself is stopped, but not others it started.
+Each word runs exactly what's listed, never through a shell, and nothing else from your message reaches it. One runs at a time, for up to `timeout` seconds (60). A message more than five minutes old isn't run, nor one dated in the future, and nothing is if this machine's clock is more than two minutes off the server's: there'd be no telling. None is ever run twice. Out of time, the program itself is stopped, but not others it started.
 
 To keep it running on Linux, as a user of its own rather than root:
 

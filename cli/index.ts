@@ -72,7 +72,7 @@ const main = command(
       go(async () => {
         const home = open(flags)
         const person = choose(home, flags.to)
-        const failed = await machine(home, false).send(person, args.text.trim())
+        const failed = await machine(home, false).send(person, said(args.text))
         if (failed !== null) throw new Problem('Not sent: ' + failed)
       })
   ),
@@ -95,7 +95,7 @@ const main = command(
           throw new Problem('--timeout is in seconds, up to a day.')
         }
         const timeout = seconds * 1000
-        const answer = await ask(machine(home, true), person, args.text.trim(), {
+        const answer = await ask(machine(home, true), person, said(args.text), {
           choices,
           timeout
         })
@@ -157,6 +157,11 @@ else {
 function spaced(argv: string[]): string[] {
   const i = argv.indexOf('--')
   return i === -1 ? argv : [...argv.slice(0, i), ' ' + argv.slice(i + 1).join(' ')]
+}
+
+function said(text: string): string {
+  if (text.trim() === '') throw new Problem('There is nothing to say.')
+  return text.trim()
 }
 
 function open(flags: any): Home {
