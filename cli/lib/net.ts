@@ -1,0 +1,66 @@
+import EventEmitter from 'bare-events'
+import AbortController from 'bare-abort-controller'
+import fetch from 'bare-fetch'
+import ws from 'bare-ws'
+import type { Post } from 'anypath/push'
+import type { Net } from './types.ts'
+
+const TIMEOUT = 30_000
+
+// ntfy over the network. The access token goes to the machine's own server
+// and nowhere else, and only to read: people's topics take anyone's messages.
+export default class Internet extends EventEmitter implements Net {
+  server: string
+  token: string | null
+  timeout: number
+
+  constructor(server: string, token: string | null, opts: { timeout?: number } = {}) {
+    super()
+    this.server = server
+    this.token = token
+    this.timeout = opts.timeout ?? TIMEOUT
+  }
+
+  open(url: string): any {
+    const { protocol, host } = new URL(this.server)
+    const own = url.startsWith(protocol.replace('http', 'ws') + '//' + host + '/')
+    const headers: Record<string, string> = {}
+    if (own && this.token !== null) headers.authorization = 'Bearer ' + this.token
+    const socket = new ws.Socket(url, { maxPayload: 65536, headers })
+    socket.on('error', (err: Error) => this.emit('problem', err.message))
+    return socket
+  }
+
+  async publish(url: string, text: string) {
+    const { status, body } = await this._fetch(url, { method: 'POST', body: text })
+    let answer: any = null
+    try {
+      answer = JSON.parse(body)
+    } catch {} // not every server answers in JSON
+    return { status, id: answer?.id ?? null, time: answer?.time ?? null }
+  }
+
+  post: Post = (url, init) => this._fetch(url, init)
+
+  // The whole answer, or an error once it has taken too long: a server that
+  // stops halfway is let go.
+  async _fetch(url: string, init: object) {
+    const stop = new AbortController()
+    let timer: any
+    const late = new Promise<never>((resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error('no answer'))
+        stop.abort(null)
+      }, this.timeout)
+    })
+    const whole = async () => {
+      const res = await fetch(url, { ...init, signal: stop.signal })
+      return { status: res.status, headers: res.headers, body: await res.text() }
+    }
+    try {
+      return await Promise.race([whole(), late])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}

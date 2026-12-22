@@ -5,11 +5,9 @@ import * as pure from 'nostr-tools/pure'
 import * as nip17 from 'nostr-tools/nip17'
 import * as nip42 from 'nostr-tools/nip42'
 import * as nip59 from 'nostr-tools/nip59'
+import { DATA, typeOf } from './seal.ts'
 import type { Event } from 'nostr-tools/pure'
 import type { Caps, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
-
-// Application data inside a seal (NIP-78), for `Outgoing.data`.
-const DATA = 30078
 
 const CAPS: Caps = {
   // Relays take far more; this keeps one message a message.
@@ -425,8 +423,3 @@ function fail(sent: Sent, reason: string): Sent {
 }
 
 // The `d` tag of application data: its type, or null when it has none.
-function typeOf(tags: unknown): string | null {
-  if (!Array.isArray(tags)) return null
-  const tag = tags.find((t) => Array.isArray(t) && t[0] === 'd')
-  return typeof tag?.[1] === 'string' && tag[1] !== '' ? tag[1] : null
-}

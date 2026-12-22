@@ -17,6 +17,10 @@
     "./log": "./lib/log.ts",
     "./nostr": "./lib/nostr.ts",
     "./ntfy": "./lib/ntfy.ts",
+    "./ntfy/private": "./lib/ntfy-private.ts",
+    "./ways": "./lib/ways.ts",
+    "./push": "./lib/push.ts",
+    "./keys": "./lib/keys.ts",
     "./rooms": "./lib/rooms.ts",
     "./rooms/nostr": "./lib/rooms-nostr.ts",
     "./rooms/link": "./lib/rooms-link.ts",
@@ -60,6 +64,8 @@
     "p2p"
   ],
   "dependencies": {
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.2",
     "@noble/hashes": "^2.0.1",
     "b4a": "^1.9.1",
     "bare-crypto": "^1.18.0",

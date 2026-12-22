@@ -1,0 +1,188 @@
+#!/usr/bin/env bare
+import os from 'bare-os'
+import path from 'bare-path'
+import process from 'bare-process'
+import { arg, command, flag, footer, header, summary } from 'paparam'
+import { shortKey } from 'anypath/keys'
+import { ask, readChoices } from './lib/asking.ts'
+import Home from './lib/home.ts'
+import { choose, link, setUp, show } from './lib/link.ts'
+import Listener from './lib/listener.ts'
+import Machine from './lib/machine.ts'
+import Internet from './lib/net.ts'
+import Problem from './lib/problem.ts'
+import Prompt from './lib/prompt.ts'
+import { parseWords } from './lib/words.ts'
+
+const DIR = '--home [folder]'
+const DIR_HELP = "where this machine's key and settings are kept"
+
+const main = command(
+  'anypath',
+  header('Message people from this machine, and read their answers.'),
+  footer('Start with: anypath link'),
+  command(
+    'link',
+    summary('Link this machine with your phone'),
+    flag('--name [name]', 'what this machine calls itself'),
+    flag(DIR, DIR_HELP),
+    ({ flags }) =>
+      go(async () => {
+        const home = open(flags)
+        const terminal = new Prompt()
+        const config = await setUp(home, terminal, flags.name ?? os.hostname())
+        await link(home, new Internet(config.server, config.token), terminal)
+      })
+  ),
+  command(
+    'me',
+    summary("Show this machine's address and who it's linked with"),
+    flag(DIR, DIR_HELP),
+    ({ flags }) =>
+      go(() => {
+        const home = open(flags)
+        const config = home.config()
+        if (config === null) throw new Problem('Not set up yet. Run: anypath link')
+        show(home, new Prompt())
+        for (const { name, key } of config.people) {
+          console.log('Linked with ' + name + ', key ' + shortKey(key))
+        }
+      })
+  ),
+  command(
+    'forget',
+    summary('Stop talking to someone'),
+    arg('<name>', 'who, as `anypath me` lists them'),
+    flag(DIR, DIR_HELP),
+    ({ args, flags }) =>
+      go(() => {
+        const home = open(flags)
+        const person = choose(home, args.name)
+        home.forget(person.key)
+        console.log('Forgot ' + person.name + '.')
+      })
+  ),
+  command(
+    'send',
+    summary('Send a message'),
+    arg('<text>', 'what to say'),
+    flag('--to [name]', 'who to, if linked with more than one'),
+    flag(DIR, DIR_HELP),
+    ({ args, flags }) =>
+      go(async () => {
+        const home = open(flags)
+        const person = choose(home, flags.to)
+        const failed = await machine(home, false).send(person, said(args.text))
+        if (failed !== null) throw new Problem('Not sent: ' + failed)
+      })
+  ),
+  command(
+    'ask',
+    summary('Ask something and print the answer'),
+    footer('Exits with 1 if no answer came in time.'),
+    arg('<text>', 'the question'),
+    flag('--choice|-c [word]', 'an answer to accept, once for each').multiple(),
+    flag('--timeout [seconds]', 'how long to wait (default: 600)'),
+    flag('--to [name]', 'who to, if linked with more than one'),
+    flag(DIR, DIR_HELP),
+    ({ args, flags }) =>
+      go(async () => {
+        const home = open(flags)
+        const person = choose(home, flags.to)
+        const choices = readChoices(flags.choice ?? [])
+        const seconds = Number(flags.timeout ?? 600)
+        if (!(seconds > 0 && seconds <= 86400)) {
+          throw new Problem('--timeout is in seconds, up to a day.')
+        }
+        const timeout = seconds * 1000
+        const answer = await ask(machine(home, true), person, said(args.text), {
+          choices,
+          timeout
+        })
+        if (answer === null) {
+          console.error('No answer in time.')
+          Bare.exit(1)
+        }
+        console.log(answer)
+      })
+  ),
+  command(
+    'listen',
+    summary('Run what you allow, when asked by message'),
+    footer('The words and what each runs are in commands.json, in the --home folder.'),
+    flag(DIR, DIR_HELP),
+    ({ flags }) =>
+      go(async () => {
+        const home = open(flags)
+        choose(home, home.config()?.people[0]?.name)
+        const file = path.join(home.dir, 'commands.json')
+        const json = home.words()
+        if (json === null) {
+          throw new Problem(
+            'Say what each word runs in ' + file + ', like:\n\n  { "status": ["uptime"] }'
+          )
+        }
+        const words = parseWords(json, file)
+        if (!home.lock('listen').take()) throw new Problem('Already listening.')
+
+        const log = (text: any) => console.log(new Date().toISOString() + ' ' + text)
+        const me = machine(home, true, home.heard())
+        me.on('log', log)
+        new Listener(me, words).on('log', log)
+        await new Promise<void>((resolve) => {
+          me.on('update', () => {
+            if (me.carrier.live()) resolve()
+          })
+        })
+        log('listening for ' + words.map((w) => w.word).join(', '))
+        await new Promise(() => {}) // until it's stopped
+      })
+  )
+)
+
+if (Bare.argv.length <= 2) console.log(main.help())
+else {
+  try {
+    main.parse(spaced(Bare.argv.slice(2)))
+  } catch (err: any) {
+    if (err.name !== 'Bail') throw err
+    // Such as "MISSING_ARG: <text>".
+    console.error(err.message + '\nSee: anypath --help')
+    Bare.exit(2)
+  }
+}
+
+// What follows `--` is text, even if it starts with a dash. The parser has no
+// such rule, but takes an argument that starts with a space as it is.
+function spaced(argv: string[]): string[] {
+  const i = argv.indexOf('--')
+  return i === -1 ? argv : [...argv.slice(0, i), ' ' + argv.slice(i + 1).join(' ')]
+}
+
+function said(text: string): string {
+  if (text.trim() === '') throw new Problem('There is nothing to say.')
+  return text.trim()
+}
+
+function open(flags: any): Home {
+  const dir = flags.home ?? process.env.ANYPATH_HOME ?? path.join(os.homedir(), '.anypath')
+  return new Home(path.resolve(dir))
+}
+
+function machine(home: Home, follow: boolean, state?: any): Machine {
+  const { server, token } = home.config()!
+  return new Machine(home, new Internet(server, token), { follow, state })
+}
+
+// Run a command to its end and stop, open connections and all. What the
+// person can put right is said in a line.
+async function go(run: () => unknown): Promise<void> {
+  try {
+    await run()
+  } catch (err) {
+    if (!(err instanceof Problem)) throw err
+    console.error(err.message)
+    Bare.exit(2)
+  }
+  Bare.exit(0)
+}

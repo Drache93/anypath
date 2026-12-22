@@ -75,6 +75,8 @@ interface Server {
   open: boolean
   // When this subscription opened: what's older was missed, and is sent now.
   opened: number
+  // How far its clock is ahead of ours, as it last said (ms).
+  skew: number
   // Everything sent up to here was seen, so what came since is asked for. A
   // time and not the last id: ids go by when a message was published, and one
   // scheduled earlier would be passed over.
@@ -151,6 +153,7 @@ export default class NtfyCarrier extends EventEmitter {
         socket: null,
         open: false,
         opened: 0,
+        skew: 0,
         since: saved?.since ?? null,
         seen: new Map(saved?.seen),
         off: () => {}
@@ -189,6 +192,12 @@ export default class NtfyCarrier extends EventEmitter {
     const server = this._servers.get(originOf(new URL(origin)))
     if (server === undefined || server.socket !== null) return
     this._subscribe(server)
+  }
+
+  // How far a followed server's clock is ahead of ours, in ms: far off, and
+  // ours is likely wrong. 0 until it says.
+  skew(origin: string): number {
+    return this._servers.get(originOf(new URL(origin)))?.skew ?? 0
   }
 
   live(): boolean {
@@ -344,6 +353,10 @@ export default class NtfyCarrier extends EventEmitter {
     }
     if (typeof m !== 'object' || m === null) return
 
+    // Sent as it's said, unlike a message, which may be an old one.
+    if ((m.event === 'open' || m.event === 'keepalive') && Number.isInteger(m.time)) {
+      server.skew = m.time * 1000 - this.now()
+    }
     if (m.event === 'open' && !server.open) {
       server.open = true
       server.opened = Number.isInteger(m.time) ? m.time : this._seconds()

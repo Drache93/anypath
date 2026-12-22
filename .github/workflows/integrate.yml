@@ -15,6 +15,7 @@ jobs:
       contents: read
     steps:
       - uses: holepunchto/actions/node-base@d506e0e94a8b8f8284eefd8c7fb12a76116e0fd5 # v1
+      - run: npm install --prefix cli
       - run: npm run lint
       - run: npm run typecheck
   test:
@@ -29,3 +30,5 @@ jobs:
     steps:
       - uses: holepunchto/actions/bare-base@d506e0e94a8b8f8284eefd8c7fb12a76116e0fd5 # v1
       - run: npm test
+      - run: npm install --prefix cli
+      - run: npm test --prefix cli
