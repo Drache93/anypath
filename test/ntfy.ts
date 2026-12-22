@@ -1,5 +1,6 @@
 import test from 'brittle'
 import NtfyCarrier from '../lib/ntfy.ts'
+import type { NtfyState } from '../lib/ntfy.ts'
 import FakeNtfy from './ntfy/fake-server.ts'
 import { peer } from './fake.ts'
 
@@ -13,12 +14,21 @@ async function settle() {
 
 function setup(topics = [ALERTS, PI]) {
   const server = new FakeNtfy(SERVER)
-  const carrier = new NtfyCarrier({
-    open: (url) => server.open(url),
-    publish: (url, text) => server.publish(url, text)
-  })
+  return { server, carrier: start(server, topics) }
+}
+
+// A carrier on that server, as the app makes one each run, handing back what
+// the last one said to save.
+function start(server: FakeNtfy, topics: string[], state?: NtfyState) {
+  const carrier = new NtfyCarrier(
+    {
+      open: (url) => server.open(url),
+      publish: (url, text) => server.publish(url, text)
+    },
+    { now: () => server.time * 1000, state }
+  )
   for (const topic of topics) carrier.follow(topic)
-  return { server, carrier }
+  return carrier
 }
 
 test('off until a topic is followed, then on once the server answers', async (t) => {
@@ -172,7 +182,6 @@ test('resubscribing asks for what came since the last message seen', async (t) =
 
   carrier.reconnect(SERVER)
   await settle()
-  t.is(server.sockets[0].since, 'm1')
   t.alike(got, ['one', 'missed'])
 })
 
@@ -230,4 +239,140 @@ test('unfollowing something that is not a topic URL does nothing', async (t) => 
   carrier.unfollow('undefined/alerts')
   await settle()
   t.is(server.sockets.length, 1)
+})
+
+// Closed and opened again: the state goes through JSON, as the app saves it.
+async function restart(server: FakeNtfy, carrier: NtfyCarrier, topics: string[], away: () => void) {
+  const state = JSON.parse(JSON.stringify(carrier.toJSON()))
+  for (const socket of [...server.sockets]) socket.destroy()
+  await settle()
+  away()
+  const next = start(server, topics, state)
+  const got: any[] = []
+  next.on('message', (m: any) => got.push(m))
+  await settle()
+  return { carrier: next, got }
+}
+
+test('what came while the app was closed comes in on the next start, once', async (t) => {
+  const { server, carrier } = setup([ALERTS])
+  await settle()
+  server.post('alerts', 'before')
+  await settle()
+
+  const again = await restart(server, carrier, [ALERTS], () => {
+    server.time += 3600
+    server.post('alerts', 'reminder')
+    server.time += 3600
+  })
+  t.alike(
+    again.got.map((m) => m.text),
+    ['reminder']
+  )
+  t.is(again.got[0].at, (server.time - 3600) * 1000, 'and says when it was sent')
+
+  const third = await restart(server, again.carrier, [ALERTS], () => {})
+  t.alike(third.got, [], 'not again')
+})
+
+test('a topic with nothing on it yet catches up too', async (t) => {
+  const { server, carrier } = setup([ALERTS])
+  await settle()
+
+  const { got } = await restart(server, carrier, [ALERTS], () => {
+    server.time += 7 * 86400
+    server.post('alerts', 'weekly')
+  })
+  t.alike(
+    got.map((m) => m.text),
+    ['weekly']
+  )
+})
+
+test('a message scheduled before the last one seen, but sent after it, comes in', async (t) => {
+  const { server, carrier } = setup([ALERTS])
+  await settle()
+  const due = server.time + 3600
+  const scheduled = server.post('alerts', 'scheduled', { silent: true, time: due })
+  server.post('alerts', 'now')
+  await settle()
+
+  const { got } = await restart(server, carrier, [ALERTS], () => {
+    server.time = due + 10
+  })
+  t.is(scheduled.id, 'm1', 'published first')
+  t.alike(
+    got.map((m) => m.text),
+    ['scheduled']
+  )
+})
+
+test('one sent a few seconds late, after a newer one, comes in', async (t) => {
+  const { server, carrier } = setup([ALERTS])
+  await settle()
+  server.time += 100
+  server.post('alerts', 'newer')
+  await settle()
+
+  const { got } = await restart(server, carrier, [ALERTS], () => {
+    server.post('alerts', 'due just before', { time: server.time - 8 })
+  })
+  t.alike(
+    got.map((m) => m.text),
+    ['due just before']
+  )
+})
+
+test('a topic followed later brings nothing from before it was followed', async (t) => {
+  const { server, carrier } = setup([ALERTS])
+  const got: string[] = []
+  carrier.on('message', (m: any) => got.push(m.text))
+  await settle()
+  server.post('pi', 'old')
+  server.time += 100
+
+  carrier.follow(PI)
+  await settle()
+  t.alike(got, [])
+
+  const again = await restart(server, carrier, [ALERTS, PI], () => {
+    server.time += 100
+    server.post('pi', 'new')
+  })
+  t.alike(
+    again.got.map((m) => m.text),
+    ['new']
+  )
+})
+
+test('our own message is not news after a restart, even if its echo never came', async (t) => {
+  const { server, carrier } = setup([ALERTS])
+  await settle()
+  const publish = server.publish.bind(server)
+  server.publish = async (url, text) => {
+    for (const socket of [...server.sockets]) socket.destroy()
+    return publish(url, text)
+  }
+  carrier.send(peer({ ntfy: [ALERTS] }, true), { text: 'mine' })
+  await settle()
+
+  const { got } = await restart(server, carrier, [ALERTS], () => {})
+  t.alike(got, [])
+})
+
+test('a live message has no time of its own', async (t) => {
+  const { server, carrier } = setup([ALERTS])
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m))
+  await settle()
+  server.post('alerts', 'now')
+  await settle()
+  t.is(got[0].at, undefined)
+})
+
+test('an unfollowed topic is forgotten in what is saved', async (t) => {
+  const { carrier } = setup([ALERTS])
+  await settle()
+  carrier.unfollow(ALERTS)
+  t.alike(carrier.toJSON(), {})
 })
