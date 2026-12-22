@@ -407,12 +407,15 @@ export default class NostrCarrier extends EventEmitter {
   }
 }
 
-// A gift wrap (NIP-59) as nostr-tools makes one, with the kind of what's
-// sealed inside on the outside (`k`, as NIP-18 and NIP-25 use it): a
-// recipient's notifier that holds no key, watching for messages while the
-// app is closed, passes data over instead of saying a message came. Relays
-// see that a wrap is data, not who sent it or what it holds. Readers that
-// don't look at it read it as before.
+// A gift wrap (NIP-59) as nostr-tools 2.26 makes one (createWrap: a one-off
+// key, the seal under NIP-44, a time up to two days back), with the kind of
+// what's sealed inside on the outside: a recipient's notifier that holds no
+// key, watching for messages while the app is closed, passes data over
+// instead of saying a message came. A tag of more than one letter, so relays
+// don't index it and nobody can list everyone who gets data. Anyone who
+// fetches one person's wraps still sees which are data: that this key gets
+// an app's data, and when, never from whom or what. Only a hint, outside
+// the sender's signature: a reader trusts what's inside.
 function wrapData(
   event: { kind: number; content: string; tags: string[][] },
   secret: Uint8Array,
@@ -428,7 +431,7 @@ function wrapData(
       created_at: Math.round(Date.now() / 1000 - Math.random() * 2 * 86_400),
       tags: [
         ['p', to],
-        ['k', String(event.kind)]
+        ['kind', String(event.kind)]
       ]
     },
     once
