@@ -14,6 +14,8 @@ export default class FakeRelay {
   sockets: FakeSocket[]
   // Refuse every EVENT with this reason, as a full or hostile relay would.
   refuse: string | null
+  // Serve and take nothing before auth.
+  private: boolean
 
   constructor(url = 'wss://relay.test') {
     this.url = url
@@ -21,6 +23,7 @@ export default class FakeRelay {
     this.ephemeral = []
     this.sockets = []
     this.refuse = null
+    this.private = false
   }
 
   connect(): FakeSocket {
@@ -34,8 +37,17 @@ export default class FakeRelay {
   // Store and fan out an event as if a client had published it. Ephemeral
   // kinds (20000 to 29999) are fanned out only, never stored.
   inject(event: Event): void {
-    if (event.kind < 20000 || event.kind >= 30000) this.events.push(event)
-    else this.ephemeral.push(event)
+    if (event.kind >= 20000 && event.kind < 30000) this.ephemeral.push(event)
+    else {
+      // Addressable kinds: only the newest under a key and `d` tag, by date
+      // and then the lower id (NIP-01).
+      const old = this.events.find((e) => event.kind >= 30000 && sameAddress(e, event))
+      if (old !== undefined) {
+        if (!newer(event, old)) return
+        this.events.splice(this.events.indexOf(old), 1)
+      }
+      this.events.push(event)
+    }
     for (const socket of this.sockets) socket._fanout(event)
   }
 
@@ -109,6 +121,10 @@ export class FakeSocket extends EventEmitter {
 
     if (type === 'EVENT') {
       const event = rest[0] as Event
+      if (this.relay.private && this.authed === null) {
+        this._push(['OK', event.id, false, 'auth-required: members only'])
+        return
+      }
       if (this.relay.refuse !== null) {
         this._push(['OK', event.id, false, this.relay.refuse])
         return
@@ -124,6 +140,10 @@ export class FakeSocket extends EventEmitter {
       const wraps = filter.kinds?.includes(1059)
       if (wraps && (this.authed === null || !filter['#p']?.every((p) => p === this.authed))) {
         this._push(['CLOSED', id, 'auth-required: gift wraps are for their recipient'])
+        return
+      }
+      if (this.relay.private && this.authed === null) {
+        this._push(['CLOSED', id, 'auth-required: members only'])
         return
       }
       this._subs.set(id, filter)
@@ -147,9 +167,19 @@ export class FakeSocket extends EventEmitter {
 function matches(event: Event, filter: Filter): boolean {
   if (filter.kinds && !filter.kinds.includes(event.kind)) return false
   if (filter.since !== undefined && event.created_at < filter.since) return false
+  if (filter.authors && !filter.authors.includes(event.pubkey)) return false
   const p = filter['#p']
   if (p && !event.tags.some((t) => t[0] === 'p' && p.includes(t[1]))) return false
   const g = filter['#g']
   if (g && !event.tags.some((t) => t[0] === 'g' && g.includes(t[1]))) return false
   return true
+}
+
+function sameAddress(a: Event, b: Event): boolean {
+  const d = (e: Event) => e.tags.find((t) => t[0] === 'd')?.[1]
+  return a.kind === b.kind && a.pubkey === b.pubkey && d(a) === d(b)
+}
+
+function newer(a: Event, b: Event): boolean {
+  return a.created_at === b.created_at ? a.id < b.id : a.created_at > b.created_at
 }
