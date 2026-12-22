@@ -1,0 +1,100 @@
+# anypath command
+
+Messages from a server, a script or anything with no screen to your phone, and your answers back. They go through an [ntfy](https://ntfy.sh) server you choose, best one of your own, sealed so that the server can't read them and signed so that your phone knows which machine wrote.
+
+The other end is an app built on anypath that takes this machine's address. This is new: until your app does, there is nothing to link with.
+
+## Installation
+
+It runs on [Bare](https://github.com/holepunchto/bare), from a copy of this repository:
+
+```
+npm install --global bare
+npm install --prefix cli
+npm install --global ./cli
+```
+
+## Usage
+
+```
+anypath link                                     # once: shows a code to scan
+anypath send "Backup finished"
+anypath ask "Restart the server?" -c yes -c no   # prints the answer
+anypath listen                                   # answers the words you allow
+```
+
+### `anypath link`
+
+Asks for your ntfy server and, if reading from it needs one, an access token. Then it shows this machine's address as a code and a link, waits for your phone, and shows the key that answered: say yes only if it's the one your phone shows. Run it again to link another person.
+
+If your server lets nobody in by default, others must be able to write to topics starting `up`, which push notifications on phones need too:
+
+```
+ntfy access '*' 'up*' write-only
+```
+
+`anypath me` shows the address again and who is linked; `anypath forget <name>` removes someone.
+
+### `anypath send <text>`
+
+Exits with 0 once the server has the message, 2 with the reason if not. `--to <name>` says who, if more than one person is linked.
+
+### `anypath ask <text>`
+
+Prints the answer and exits with 0, or with 1 if none came in `--timeout` seconds (600). Give the answers you accept with `-c`, once for each; without any, whatever they write is the answer.
+
+```sh
+if [ "$(anypath ask 'Install the updates?' -c yes -c no)" = yes ]; then
+  apt-get upgrade -y
+fi
+```
+
+One question waits at a time on a machine; the next takes its turn. Only a message written after the question can answer it.
+
+### `anypath listen`
+
+Runs a program when you send its word, and sends back what it said. The words are in `commands.json`, in `~/.anypath`:
+
+```json
+{
+  "status": ["uptime"],
+  "backup": { "run": ["/usr/local/bin/backup", "--now"], "timeout": 600 }
+}
+```
+
+Each word runs exactly what's listed, never through a shell, and nothing else from your message reaches it. One runs at a time, for up to `timeout` seconds (60). A message more than five minutes old isn't run, and none is ever run twice.
+
+To keep it running on Linux, as a user of its own rather than root:
+
+```ini
+[Unit]
+Description=Answers to messages
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=anypath
+ExecStart=anypath listen
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+```
+
+## What to know
+
+- Everything is kept in `~/.anypath`, or the folder in `--home` or `ANYPATH_HOME`, readable only by its user. Whoever can read it can write to you as this machine and read what you send it: if a machine is stolen, remove it in your app.
+- Whoever sees this machine's address can write to it, but only people you said yes to are ever listened to.
+- The ntfy server sees that something was sent, when, how long it roughly is and from which IP address. It never sees the words or the keys. It could hold a message back.
+- About 2,200 letters fit in a message to a phone. Longer output from `listen` is cut.
+
+## Tests
+
+```
+npm test
+```
+
+## License
+
+Apache-2.0

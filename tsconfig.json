@@ -10,5 +10,5 @@
     "strict": true,
     "skipLibCheck": true
   },
-  "include": ["*.ts", "lib", "test"]
+  "include": ["*.ts", "lib", "test", "cli/*.ts", "cli/lib", "cli/test"]
 }

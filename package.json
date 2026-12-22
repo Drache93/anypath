@@ -20,6 +20,7 @@
     "./ntfy/private": "./lib/ntfy-private.ts",
     "./ways": "./lib/ways.ts",
     "./push": "./lib/push.ts",
+    "./keys": "./lib/keys.ts",
     "./rooms": "./lib/rooms.ts",
     "./rooms/nostr": "./lib/rooms-nostr.ts",
     "./rooms/link": "./lib/rooms-link.ts",
