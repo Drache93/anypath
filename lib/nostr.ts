@@ -36,12 +36,18 @@ const BACKDATE = 2 * 24 * 60 * 60
 const MINUTE = 60_000
 // Wrap ids remembered to drop the copy every other relay sends.
 const REMEMBER = 10_000
-// Of those, kept between runs: relays resend two days' worth.
-const KEEP = 500
+// Of those, kept between runs, for as far back as any relay will be asked,
+// up to a month: a relay not reached since then may bring one in again.
+const KEEP = 2000
+const MONTH = 30 * 24 * 60 * 60
 
 // What the app saves between runs and hands back, as `toJSON()` gives it.
 export interface NostrState {
+  // Where to ask a relay from that isn't in `relays` yet (seconds).
   since: number | null
+  // Where to ask each relay from, or null for all it holds. One you were
+  // away from for days still holds what the others never had.
+  relays?: Record<string, number | null>
   // Wrap ids, each with when it says it was made (seconds).
   seen: [string, number][]
 }
@@ -61,6 +67,9 @@ interface Relay {
   // Our subscription is open (sent and not CLOSED).
   subscribed: boolean
   authId: string | null
+  // The newest wrap it brought before EOSE. Relays send the newest first,
+  // so hanging up before EOSE leaves older ones still to ask for.
+  newest: number | null
   // Wraps sent to it, awaiting its OK.
   waiting: Set<string>
   off: () => void
@@ -80,7 +89,9 @@ interface Pending {
 // carrier answers the relay's auth challenge (NIP-42), subscribes to wraps
 // for us, and publishes to every relay that's on: `sent` once any one takes
 // it, `failed` once all refuse it. For someone `only` names relays for, it
-// goes to those and no other, and they aren't reached while none is on.
+// goes to those and no other, and they aren't reached while none is on. A
+// relay kept `aside` brings messages in, and takes only those `only` (or the
+// send) names it for.
 //
 // What comes in is checked before it's read: the frame's size, the wrap's
 // own signature (nostr-tools checks only the seal's), and that the seal and
@@ -95,6 +106,8 @@ export default class NostrCarrier extends EventEmitter {
   known: (pub: string) => boolean
   // The only relays what we send someone may go to, or null for every one.
   only: (pub: string) => string[] | null
+  // Whether a relay is for those `only` names it for, and nobody else.
+  aside: (url: string) => boolean
   strangerLimit: number
   publicKey: string
 
@@ -106,6 +119,7 @@ export default class NostrCarrier extends EventEmitter {
   // Strangers' wraps over the limit this run: dropped, and not saved.
   _dropped: Set<string>
   _since: number | null
+  _sinces: Map<string, number | null>
   _senders: Map<string, number>
   _strangers: number[]
   _subId: string
@@ -118,6 +132,7 @@ export default class NostrCarrier extends EventEmitter {
       now?: () => number
       known?: (pub: string) => boolean
       only?: (pub: string) => string[] | null
+      aside?: (url: string) => boolean
       strangerLimit?: number
       // Ask relays only for wraps from this time on (seconds).
       since?: number
@@ -133,6 +148,7 @@ export default class NostrCarrier extends EventEmitter {
     this.now = opts.now ?? Date.now
     this.known = opts.known ?? (() => false)
     this.only = opts.only ?? (() => null)
+    this.aside = opts.aside ?? (() => false)
     this.strangerLimit = opts.strangerLimit ?? 10
     this.publicKey = pure.getPublicKey(secret)
 
@@ -146,27 +162,31 @@ export default class NostrCarrier extends EventEmitter {
     const saved = opts.state?.since ?? null
     const latest = Math.floor(this.now() / 1000) - BACKDATE
     this._since = opts.since ?? (saved === null ? null : Math.min(saved, latest))
+    this._sinces = new Map()
+    for (const [url, at] of Object.entries(opts.state?.relays ?? {})) {
+      this._sinces.set(url, at === null ? null : Math.min(at, latest))
+    }
     this._senders = new Map()
     this._strangers = []
     this._subId = 'dm'
     this._nextId = 1
   }
 
-  // What to hand back next run: where to ask relays from, and the wraps
-  // already taken that they'll send again, those made since then (newest
-  // first, at most `KEEP`).
+  // What to hand back next run: where to ask each relay from, and the wraps
+  // already taken that one may send again (newest first, at most `KEEP`).
   toJSON(): NostrState {
-    const since = this._since ?? -Infinity
+    const from = [this._since, ...this._sinces.values()].map((at) => at ?? -Infinity)
+    const oldest = Math.max(Math.min(...from), Math.floor(this.now() / 1000) - MONTH)
     const seen = [...this._ids]
-      .filter(([, at]) => at >= since)
+      .filter(([, at]) => at >= oldest)
       .sort((a, b) => b[1] - a[1])
       .slice(0, KEEP)
-    return { since: this._since, seen }
+    return { since: this._since, relays: Object.fromEntries(this._sinces), seen }
   }
 
   get state(): CarrierState {
     if (this._relays.size === 0) return 'off'
-    return this.live() ? 'on' : 'connecting'
+    return [...this._relays.values()].some((r) => r.on) ? 'on' : 'connecting'
   }
 
   // Use a relay's socket, open or opening. A previous one for the URL is
@@ -180,6 +200,7 @@ export default class NostrCarrier extends EventEmitter {
       on: false,
       subscribed: false,
       authId: null,
+      newest: null,
       waiting: new Set(),
       off: () => {}
     }
@@ -193,6 +214,7 @@ export default class NostrCarrier extends EventEmitter {
     }
 
     this._relays.set(url, relay)
+    if (!this._sinces.has(url)) this._sinces.set(url, this._since)
     this._subscribe(relay)
     this.emit('update')
   }
@@ -204,9 +226,9 @@ export default class NostrCarrier extends EventEmitter {
     relay.socket.end()
   }
 
+  // Whether a relay for anyone is on.
   live(): boolean {
-    for (const relay of this._relays.values()) if (relay.on) return true
-    return false
+    return this._for(null).length > 0
   }
 
   // Whether that relay is on.
@@ -237,10 +259,10 @@ export default class NostrCarrier extends EventEmitter {
     const text = out.action === undefined ? out.text : '/me ' + out.action
     const data = out.data ?? null
 
-    if (!this.live()) return fail(sent, 'NOSTR_OFFLINE')
     if (keys.length === 0) return fail(sent, 'NO_KEY')
-    const relays = this._for(opts.relays ?? this.only(keys[0]))
-    if (relays.length === 0) return fail(sent, 'RELAY_OFFLINE')
+    const only = opts.relays ?? this.only(keys[0])
+    const relays = this._for(only)
+    if (relays.length === 0) return fail(sent, only === null ? 'NOSTR_OFFLINE' : 'RELAY_OFFLINE')
     const size = data === null ? b4a.byteLength(text) : b4a.byteLength(data.type + data.body)
     if (size > this.caps.text) return fail(sent, 'TOO_LONG')
 
@@ -280,14 +302,17 @@ export default class NostrCarrier extends EventEmitter {
     return seen
   }
 
-  // The relays that are on, of those named or of all.
+  // The relays that are on, of those named or of all not kept aside.
   _for(urls: string[] | null): Relay[] {
-    return [...this._relays.values()].filter((r) => r.on && (urls === null || urls.includes(r.url)))
+    return [...this._relays.values()].filter(
+      (r) => r.on && (urls === null ? !this.aside(r.url) : urls.includes(r.url))
+    )
   }
 
   _subscribe(relay: Relay): void {
     const filter: Record<string, unknown> = { kinds: [1059], '#p': [this.publicKey] }
-    if (this._since !== null) filter.since = this._since
+    const since = this._sinces.get(relay.url) ?? null
+    if (since !== null) filter.since = since
     relay.subscribed = true
     relay.socket.write(JSON.stringify(['REQ', this._subId, filter]))
   }
@@ -352,12 +377,27 @@ export default class NostrCarrier extends EventEmitter {
   _served(relay: Relay): void {
     if (relay.on) return
     relay.on = true
+    if (relay.newest !== null) this._advance(relay, relay.newest)
     this.emit('update')
+  }
+
+  // It brought a wrap made then, so it's asked from two days before next
+  // time: once it has served everything older.
+  _advance(relay: Relay, at: number): void {
+    if (!relay.on) {
+      relay.newest = Math.max(relay.newest ?? at, at)
+      return
+    }
+    const since = this._sinces.get(relay.url) ?? null
+    if (since === null || at - BACKDATE > since) this._sinces.set(relay.url, at - BACKDATE)
   }
 
   _event(relay: Relay, event: unknown): void {
     if (!isWrap(event, this.publicKey)) return
-    if (this._ids.has(event.id) || this._dropped.has(event.id)) return
+    // Already in from another relay: this one has it too.
+    const taken = this._ids.get(event.id)
+    if (taken !== undefined) return this._advance(relay, taken)
+    if (this._dropped.has(event.id)) return
     if (!pure.verifyEvent(event)) return
     // Its date is the sender's to pick: never later than now.
     const at = Math.min(event.created_at, Math.floor(this.now() / 1000))
@@ -385,6 +425,7 @@ export default class NostrCarrier extends EventEmitter {
     }
 
     if (this._since === null || at - BACKDATE > this._since) this._since = at - BACKDATE
+    this._advance(relay, at)
 
     this._senders.set(from, this.now())
     // The seal is signed by its sender's key, checked by unwrapEvent.

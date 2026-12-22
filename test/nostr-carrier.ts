@@ -2,6 +2,7 @@ import '#nostr-globals'
 import test from 'brittle'
 import * as pure from 'nostr-tools/pure'
 import * as nip17 from 'nostr-tools/nip17'
+import * as nip44 from 'nostr-tools/nip44'
 import * as nip59 from 'nostr-tools/nip59'
 import NostrCarrier from '../lib/nostr.ts'
 import FakeRelay from './nostr/fake-relay.ts'
@@ -393,6 +394,136 @@ test('kept for next run: the wraps made since where it asks from, newest first',
     ['b', now - 10],
     ['a', now - 500]
   ])
+})
+
+// A message wrapped at a given time (seconds): nostr-tools picks one itself.
+function wrapAt(from: ReturnType<typeof keys>, to: string, text: string, at: number) {
+  const rumor = nip59.createRumor({ kind: 14, content: text, tags: [['p', to]] }, from.secret)
+  const seal = nip59.createSeal(rumor, from.secret, to)
+  const secret = pure.generateSecretKey()
+  const content = nip44.encrypt(JSON.stringify(seal), nip44.getConversationKey(secret, to))
+  return pure.finalizeEvent({ kind: 1059, created_at: at, tags: [['p', to]], content }, secret)
+}
+
+const DAY = 24 * 60 * 60
+
+test('a relay out of reach for days brings what it held, whatever others brought', async (t) => {
+  const c = clock(1_700_000_000_000)
+  const me = keys()
+  const ana = keys()
+  const home = new FakeRelay('wss://home.test')
+  const open = new FakeRelay('wss://open.test')
+  const first = new NostrCarrier(me.secret, { now: c.now, known: () => true })
+  const got: string[] = []
+  first.on('message', (m: any) => got.push(m.text))
+  first.attach(home.url, home.connect())
+  first.attach(open.url, open.connect())
+  await settle()
+  const start = Math.floor(c.now() / 1000)
+  home.inject(wrapAt(ana, me.pub, 'before', start))
+  await settle()
+
+  // Away from home, where a message waits; the other relay goes on.
+  first.detach(home.url)
+  home.inject(wrapAt(ana, me.pub, 'held', start + DAY))
+  c.tick(6 * DAY * 1000)
+  open.inject(wrapAt(ana, me.pub, 'later', start + 6 * DAY))
+  await settle()
+  t.alike(got, ['before', 'later'])
+
+  const state = JSON.parse(JSON.stringify(first.toJSON()))
+  const next = new NostrCarrier(me.secret, { now: c.now, known: () => true, state })
+  next.on('message', (m: any) => got.push(m.text))
+  next.attach(home.url, home.connect())
+  next.attach(open.url, open.connect())
+  await settle()
+  t.alike(got, ['before', 'later', 'held'], 'once each')
+})
+
+test('a relay cut off before it served everything is asked for the rest', async (t) => {
+  const c = clock(1_700_000_000_000)
+  const me = keys()
+  const now = Math.floor(c.now() / 1000)
+  const carrier = new NostrCarrier(me.secret, { now: c.now, known: () => true })
+  const relay = new FakeRelay()
+  // Newest first, and gone before the older one.
+  const socket = relay.connect()
+  carrier.attach(relay.url, socket)
+  socket.emit('data', JSON.stringify(['EVENT', 'dm', wrapAt(keys(), me.pub, 'newer', now)]))
+  carrier.detach(relay.url)
+
+  const got: string[] = []
+  carrier.on('message', (m: any) => got.push(m.text))
+  relay.inject(wrapAt(keys(), me.pub, 'old', now - 5 * DAY))
+  carrier.attach(relay.url, relay.connect())
+  await settle()
+  t.alike(got, ['old'])
+})
+
+test('a relay that only repeats what others brought is asked from there on', async (t) => {
+  const c = clock(1_700_000_000_000)
+  const me = keys()
+  const now = Math.floor(c.now() / 1000)
+  const [a, b] = [new FakeRelay('wss://a.test'), new FakeRelay('wss://b.test')]
+  const carrier = new NostrCarrier(me.secret, { now: c.now })
+  carrier.attach(a.url, a.connect())
+  carrier.attach(b.url, b.connect())
+  await settle()
+  const wrap = wrapAt(keys(), me.pub, 'hi', now)
+  a.inject(wrap)
+  await settle()
+  t.is(carrier.toJSON().relays![b.url], null)
+  b.inject(wrap)
+  await settle()
+  t.is(carrier.toJSON().relays![b.url], now - 2 * DAY)
+})
+
+test('state saved before each relay had its own place still loads', async (t) => {
+  const c = clock(1_700_000_000_000)
+  const now = Math.floor(c.now() / 1000)
+  const carrier = new NostrCarrier(keys().secret, {
+    now: c.now,
+    state: { since: now - 3 * DAY, seen: [] }
+  })
+  const relay = new FakeRelay()
+  carrier.attach(relay.url, relay.connect())
+  await settle()
+  const [req] = relay.frames('REQ') as [string, string, any][]
+  t.is(req[2].since, now - 3 * DAY)
+})
+
+test('a relay kept aside takes only what is meant for it, and still brings messages', async (t) => {
+  const me = keys()
+  const [ana, ivan] = [keys(), keys()]
+  const home = new FakeRelay('wss://home.test')
+  const open = new FakeRelay('wss://open.test')
+  const carrier = new NostrCarrier(me.secret, {
+    only: (pub) => (pub === ana.pub ? [home.url] : null),
+    aside: (url) => url === home.url
+  })
+  const got: string[] = []
+  carrier.on('message', (m: any) => got.push(m.text))
+  carrier.attach(home.url, home.connect())
+  await settle()
+
+  // Alone, it's a way to one person and no one else.
+  t.is(carrier.live(), false)
+  t.is(carrier.state, 'on')
+  t.is(carrier.reaches(peer({ nostr: [ivan.pub] })), 'maybe')
+  t.is(carrier.send(peer({ nostr: [ivan.pub] }), { text: 'hi' }).reason, 'NOSTR_OFFLINE')
+  t.is(carrier.reaches(peer({ nostr: [ana.pub] })), 'now')
+  t.is(carrier.send(peer({ nostr: [ana.pub] }), { text: 'hi' }).state, 'sending')
+
+  carrier.attach(open.url, open.connect())
+  await settle()
+  carrier.send(peer({ nostr: [ivan.pub] }), { text: 'hi' })
+  await settle()
+  t.is(home.events.length, 1, 'only what was for ana')
+  t.is(open.events.length, 1)
+
+  home.inject(nip17.wrapEvent(ivan.secret, { publicKey: me.pub }, 'hello'))
+  await settle()
+  t.alike(got, ['hello'])
 })
 
 test('caps: carries data for the app', (t) => {
