@@ -54,6 +54,10 @@ export interface Outgoing {
   // emoji. Other carriers leave it out, so there the app writes what's
   // answered into `text`.
   answers?: { id: number; reaction?: boolean }
+  // When it was written (ms), where that isn't now: one that waited, or is
+  // sent again. On Nostr it's then the same message, with the same id, for
+  // whoever gets both.
+  written?: number
   // For the app, not a person: sent instead of `text` by carriers whose
   // caps say `data`, and passed over by chat clients.
   data?: Data
@@ -123,6 +127,8 @@ export interface Incoming {
   // Said before we were listening, and passed on now: what a relay replays
   // from the last hour when a channel is followed.
   old?: boolean
+  // On Nostr, the relay the first copy came from.
+  relay?: string
   // What proved who sent it, where something did: the key that signed it or
   // that only the sender could write with, or the account the server says
   // sent it. Absent when the carrier can't tell: the name is only a claim.
