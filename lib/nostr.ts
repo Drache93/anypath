@@ -430,7 +430,14 @@ export default class NostrCarrier extends EventEmitter {
     this._senders.set(from, this.now())
     // The seal is signed by its sender's key, checked by unwrapEvent.
     const proof = { kind: 'key' as const, key: from }
-    const came = { via: this.name, from, relay: relay.url, signed: signedAt(rumor), proof }
+    // When its sender wrote it: the rumor's own date, which the seal and
+    // wrap hide behind random ones. Never later than now nor before 1970,
+    // and now if it says nothing a date can be: a relay that held it while
+    // the other side couldn't reach one hands it over late. Not `at`, which
+    // says it came from another device's history.
+    const date = typeof rumor.created_at === 'number' ? Math.floor(rumor.created_at) * 1000 : NaN
+    const written = Number.isFinite(date) ? Math.max(0, Math.min(date, this.now())) : this.now()
+    const came = { via: this.name, from, relay: relay.url, proof, written }
     if (type !== undefined && type !== null) {
       const data = { type, body: rumor.content }
       this.emit('message', { ...came, text: '', data })
@@ -474,11 +481,6 @@ function isWrap(event: any, to: string): event is Event {
     Array.isArray(event.tags) &&
     event.tags.some((t: unknown) => Array.isArray(t) && t[0] === 'p' && t[1] === to)
   )
-}
-
-// When its sender says it was written, in ms, or null for no real time.
-function signedAt(rumor: { created_at: unknown }): number | null {
-  return Number.isSafeInteger(rumor.created_at) ? (rumor.created_at as number) * 1000 : null
 }
 
 function fail(sent: Sent, reason: string): Sent {

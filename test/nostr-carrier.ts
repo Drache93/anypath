@@ -170,11 +170,46 @@ test('a message to us comes in, from its sender', async (t) => {
       via: 'nostr',
       from: ana.pub,
       relay: relay.url,
-      signed: got[0].signed,
       text: 'meet at the hut',
-      proof: { kind: 'key', key: ana.pub }
+      proof: { kind: 'key', key: ana.pub },
+      written: 1_700_000_000_000
     }
   ])
+})
+
+test('a message held by a relay comes in dated when its sender wrote it', async (t) => {
+  const { relay, carrier, me } = await setup()
+  const ana = keys()
+  const written = 1_700_000_000 - 600
+
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+  const rumor = { kind: 14, content: 'are you home?', tags: [['p', me.pub]], created_at: written }
+  relay.inject(nip59.wrapEvent(rumor, ana.secret, me.pub))
+  await settle()
+
+  t.is(got.length, 1)
+  t.is(got[0].text, 'are you home?')
+  t.is(got[0].written, written * 1000, 'ten minutes ago, not when it arrived')
+})
+
+test('a message dated ahead, or with no date, comes in as now; never before 1970', async (t) => {
+  const { relay, carrier, me } = await setup()
+  const ana = keys()
+
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+  for (const created_at of [1_700_000_000 + 3600, 'soon', -5]) {
+    // Sealed by hand: nostr-tools won't make a rumor with no date.
+    const rumor = { kind: 14, content: 'x', tags: [], created_at, pubkey: ana.pub, id: 'x' }
+    relay.inject(nip59.createWrap(nip59.createSeal(rumor as any, ana.secret, me.pub), me.pub))
+  }
+  await settle()
+
+  t.alike(
+    got.map((m) => m.written),
+    [1_700_000_000_000, 1_700_000_000_000, 0]
+  )
 })
 
 test('the same wrap from two relays comes in once', async (t) => {
@@ -583,10 +618,10 @@ test('data to us comes in, proven by its sender key', async (t) => {
       via: 'nostr',
       from: ana.pub,
       relay: relay.url,
-      signed: got[0].signed,
       text: '',
       data: { type: 'ekho/keys', body: '{"seq":1}' },
-      proof: { kind: 'key', key: ana.pub }
+      proof: { kind: 'key', key: ana.pub },
+      written: 1_700_000_000_000
     }
   ])
 })
@@ -676,15 +711,13 @@ test('one message to the relays named, whatever else is said for them', async (t
   t.is(wraps(relay), 0)
 })
 
-test('a message says which relay it came from, and when it was written', async (t) => {
+test('a message says which relay it came from', async (t) => {
   const { carrier, ours, me } = await two()
   const got: any[] = []
   carrier.on('message', (m) => got.push(m))
   const ana = keys()
 
-  const before = Math.floor(Date.now() / 1000) * 1000
   ours.inject(nip17.wrapEvent(ana.secret, { publicKey: me.pub }, 'hi') as any)
   await settle()
   t.is(got[0].relay, ours.url)
-  t.ok(got[0].signed >= before && got[0].signed <= Date.now() + 1000, 'to the second')
 })

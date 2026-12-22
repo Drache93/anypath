@@ -150,6 +150,21 @@ test('a send through the other device goes out its carrier, and the result comes
   t.alike(changes, ['sent'])
 })
 
+test('a message dated by its sender is recorded, and the date travels with it', async (t) => {
+  const { pi, phonePaths, piRecorder } = pair()
+  pi.irc.welcome()
+  const got: any[] = []
+  phonePaths.on('message', (m) => got.push(m))
+
+  // As Nostr says it: written a while before it came in.
+  pi.carrier.emit('message', { via: 'irc', from: 'ana', text: 'late', written: 5_000 })
+  await piRecorder.flushed()
+  await settle()
+
+  t.is(got.length, 1)
+  t.is(got[0].written, 5_000)
+})
+
 test('a device can’t answer for another, and odd asks are skipped', async (t) => {
   const { pi, phone, piRecorder } = pair()
   pi.irc.welcome()
