@@ -54,6 +54,10 @@ export interface Outgoing {
   // emoji. Other carriers leave it out, so there the app writes what's
   // answered into `text`.
   answers?: { id: number; reaction?: boolean }
+  // When it was written (ms), where that isn't now: one that waited, or is
+  // sent again. On Nostr it's then the same message, with the same id, for
+  // whoever gets both.
+  written?: number
   // For the app, not a person: sent instead of `text` by carriers whose
   // caps say `data`, and passed over by chat clients.
   data?: Data
@@ -84,6 +88,9 @@ export interface Sent {
   // The other carriers that could take it, best first, for a retry the
   // user chooses.
   next: string[]
+  // The message's own id where the network names one, the same the
+  // recipient gets as `Incoming.id`: Nostr's rumor id.
+  ref?: string
 }
 
 // A message that came in over a carrier.

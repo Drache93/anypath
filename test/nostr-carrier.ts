@@ -110,6 +110,25 @@ test('a message goes out as a NIP-17 gift wrap the recipient can open', async (t
   t.is(rumor.pubkey, me.pub)
 })
 
+test('a message names its rumor, the id the recipient gets', async (t) => {
+  const { relay, carrier } = await setup()
+  const ana = keys()
+  const sent = carrier.send(peer({ nostr: [ana.pub] }), { text: 'hi' })
+  await settle()
+  const wrap = relay.events.at(-1)!
+  const rumor = nip17.unwrapEvent(wrap, ana.secret)
+  t.is(sent.ref, rumor.id)
+  t.is(rumor.content, 'hi')
+  t.alike(rumor.tags, [['p', ana.pub]])
+
+  const theirs = new NostrCarrier(ana.secret, { now: () => 1_700_000_000_000 })
+  const got: any[] = []
+  theirs.on('message', (m) => got.push(m))
+  theirs.attach(relay.url, relay.connect())
+  await settle()
+  t.is(got[0]?.id, sent.ref)
+})
+
 test('sent once a relay accepts it', async (t) => {
   t.plan(2)
   const { carrier } = await setup()
@@ -172,9 +191,11 @@ test('a message to us comes in, from its sender', async (t) => {
       relay: relay.url,
       text: 'meet at the hut',
       proof: { kind: 'key', key: ana.pub },
-      written: 1_700_000_000_000
+      written: 1_700_000_000_000,
+      id: got[0]?.id
     }
   ])
+  t.is(got[0]?.id.length, 64, 'its rumor id')
 })
 
 test('a message held by a relay comes in dated when its sender wrote it', async (t) => {
@@ -621,9 +642,11 @@ test('data to us comes in, proven by its sender key', async (t) => {
       text: '',
       data: { type: 'ekho/keys', body: '{"seq":1}' },
       proof: { kind: 'key', key: ana.pub },
-      written: 1_700_000_000_000
+      written: 1_700_000_000_000,
+      id: got[0]?.id
     }
   ])
+  t.is(got[0]?.id.length, 64, 'its rumor id')
 })
 
 test('data longer than a message carries fails at once', async (t) => {
@@ -720,4 +743,27 @@ test('a message says which relay it came from', async (t) => {
   ours.inject(nip17.wrapEvent(ana.secret, { publicKey: me.pub }, 'hi') as any)
   await settle()
   t.is(got[0].relay, ours.url)
+})
+
+test('sent again as written then, it is the same message to whoever gets both', async (t) => {
+  const { c, relay, carrier } = await setup()
+  const ivan = keys()
+  const out = { text: 'on my way', written: c.now() - 60_000 }
+  const one = carrier.send(peer({ nostr: [ivan.pub] }), out)
+  c.tick(5000)
+  const two = carrier.send(peer({ nostr: [ivan.pub] }), out)
+  t.is(one.ref, two.ref)
+
+  const his = new NostrCarrier(ivan.secret, { now: c.now })
+  const got: any[] = []
+  his.on('message', (m) => got.push(m))
+  his.attach(relay.url, relay.connect())
+  await settle()
+  t.alike(
+    got.map((m) => [m.id, m.written]),
+    [
+      [one.ref, out.written],
+      [one.ref, out.written]
+    ]
+  )
 })
