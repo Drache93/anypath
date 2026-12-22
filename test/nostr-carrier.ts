@@ -745,6 +745,21 @@ test('a message says which relay it came from', async (t) => {
   t.is(got[0].relay, ours.url)
 })
 
+test('its id is known before it is sent, with no relay on', async (t) => {
+  const { c, relay, carrier } = await setup()
+  const to = peer({ nostr: [keys().pub] })
+  const written = c.now() - 60_000
+  const apart = { text: 'hi', written }
+  const waves = { text: '* me waves', action: 'waves', written }
+  carrier.detach(relay.url)
+  const refs = [carrier.ref(to, apart), carrier.ref(to, waves)]
+  t.is(carrier.send(to, apart).state, 'failed')
+
+  carrier.attach(relay.url, relay.connect())
+  await settle()
+  t.alike([carrier.send(to, apart).ref, carrier.send(to, waves).ref], refs)
+})
+
 test('sent again as written then, it is the same message to whoever gets both', async (t) => {
   const { c, relay, carrier } = await setup()
   const ivan = keys()
