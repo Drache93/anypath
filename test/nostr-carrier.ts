@@ -416,6 +416,50 @@ test('data goes out as its own sealed kind, which chat clients pass over', async
   t.is(rumor.content, '{"seq":1}')
 })
 
+test('data says it is data outside its seal; a message says nothing', async (t) => {
+  const { relay, carrier, me } = await setup()
+  const ivan = keys()
+  carrier.send(peer({ nostr: [ivan.pub] }), { text: 'hi' })
+  carrier.send(peer({ nostr: [ivan.pub] }), {
+    text: '',
+    data: { type: 'ekho/keys', body: '{"seq":1}' }
+  })
+  await settle()
+  const [message, data] = relay.events.filter((e) => e.kind === 1059)
+  t.alike(message.tags, [['p', ivan.pub]])
+  t.alike(data.tags, [
+    ['p', ivan.pub],
+    ['kind', '30078']
+  ])
+  t.ok(pure.verifyEvent(data), 'signed by its one-off key')
+  t.not(data.pubkey, me.pub, 'not by the sender')
+  const now = Math.round(Date.now() / 1000)
+  t.ok(data.created_at <= now, 'never in the future')
+  t.ok(data.created_at >= now - 2 * 86_400 - 1, 'at most two days back')
+})
+
+test('a marked data wrap reads as any wrap: its mark changes nothing inside', async (t) => {
+  const { relay, carrier, me } = await setup()
+  const other = new NostrCarrier(keys().secret)
+  const second = new FakeRelay()
+  other.attach(second.url, second.connect())
+  await settle()
+  other.send(peer({ nostr: [me.pub] }), {
+    text: '',
+    data: { type: 'ekho/keys', body: '{"seq":2}' }
+  })
+  await settle()
+  const wrap = second.events.find((e) => e.kind === 1059)!
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+  relay.inject(wrap)
+  await settle()
+  t.alike(got[0].data, { type: 'ekho/keys', body: '{"seq":2}' })
+  const rumor = nip59.unwrapEvent(wrap, me.secret)
+  t.is(rumor.kind, 30078, 'any NIP-59 reader opens it')
+  t.alike(rumor.tags, [['d', 'ekho/keys']])
+})
+
 test('data to us comes in, proven by its sender key', async (t) => {
   const { relay, carrier, me } = await setup()
   const ana = keys()
