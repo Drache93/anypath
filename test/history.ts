@@ -547,3 +547,51 @@ test('replies and reactions through another device’s radio go as text, as an a
   t.is(remote.caps.reactions, 'text')
   t.is(remote.caps.replies, 'text')
 })
+
+test('a bad record from the other device is passed over, and the rest is read', async (t) => {
+  const { pi, phonePaths, phoneRemote } = pair()
+  const heard: string[] = []
+  phonePaths.on('message', (msg: any) => heard.push(msg.text))
+  const caps = pi.carrier.caps
+  const carrier = { type: 'carrier', at: 1, via: 'irc', state: 'on', caps, peers: [] }
+  const message = { type: 'message', at: 1 }
+  const bad = [
+    null,
+    5,
+    { type: 'message', at: 1, message: null },
+    { ...message, message: { via: 'irc', from: 'ana', text: null } },
+    { ...message, message: { via: 'irc', from: 'ana', text: 'x'.repeat(100_000) } },
+    { ...carrier, peers: null },
+    { ...carrier, peers: [null] },
+    { ...carrier, peers: [{ address: 'ana', name: null, since: 0, detail: { channels: 5 } }] },
+    { ...carrier, caps: null },
+    { ...carrier, state: 'sideways' },
+    { type: 'sent', at: 1, sent: null, ask: null },
+    { type: 'answer', at: 1, ask: null, answer: null }
+  ]
+  for (const record of bad) await pi.history.append(record as never)
+  await pi.history.append({ ...message, message: { via: 'irc', from: 'ana', text: 'hi' } } as never)
+  await phoneRemote.update()
+  await settle()
+
+  t.alike(heard, ['hi'])
+  t.is(phoneRemote.read, pi.history.length)
+  t.not(phoneRemote.state, 'on')
+  t.alike(phonePaths.peers(), [])
+})
+
+test('closed, it reads nothing more of the other device’s history', async (t) => {
+  const { pi, phonePaths, phoneRemote, piRecorder } = pair()
+  const heard: string[] = []
+  phonePaths.on('message', (msg: any) => heard.push(msg.text))
+  pi.irc.welcome()
+  pi.irc.emit('message', { from: 'ana', to: 'kai', text: 'one', direct: true })
+  await piRecorder.flushed()
+  await settle()
+  phoneRemote.close()
+  pi.irc.emit('message', { from: 'ana', to: 'kai', text: 'two', direct: true })
+  await piRecorder.flushed()
+  await phoneRemote.update()
+
+  t.alike(heard, ['one'])
+})

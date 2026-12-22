@@ -237,7 +237,7 @@ paths.on('message', (msg) => {}) // heard here or in the other's core, once; msg
 await remote.query('whois', 'ana') // asked of the pi's IRC: { ok: true, value } or { ok: false, reason }
 ```
 
-The cores are Hypercores the app opens from its own Corestore and replicates over its own swarm. No device is special: one that stays on, a Raspberry Pi say, just has fewer gaps. An IRC nick allows one connection, so whichever device holds it records IRC, and the others send through it and ask it questions (`query`, IRC's `whois`). History from trusted contacts, for conversations you shared, comes next. [docs/history.md](docs/history.md) sets out whose history is accepted, what it proves and its limits.
+The cores are Hypercores the app opens from its own Corestore and replicates over its own swarm. Each record read from another device is checked, and one that isn't right is passed over; `remote.close()` stops reading a device that's no longer yours. No device is special: one that stays on, a Raspberry Pi say, just has fewer gaps. An IRC nick allows one connection, so whichever device holds it records IRC, and the others send through it and ask it questions (`query`, IRC's `whois`). History from trusted contacts, for conversations you shared, comes next. [docs/history.md](docs/history.md) sets out whose history is accepted, what it proves and its limits.
 
 ## Where it's going
 
