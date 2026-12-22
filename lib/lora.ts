@@ -23,8 +23,8 @@ const CAPS: Caps = {
   broadcast: true,
   replicate: false,
   files: TEXT,
-  reactions: null,
-  replies: null,
+  reactions: 'native',
+  replies: 'native',
   receipts: 'delivered',
   // LongFast moves about 1 kbit/s, shared by every radio in range.
   throughput: 100,
@@ -153,6 +153,9 @@ export default class LoraCarrier extends EventEmitter {
       next: []
     }
     const addresses = peer.addresses[this.name] ?? []
+    const { answers } = out
+    const reply =
+      answers === undefined ? {} : { reply: { id: answers.id, emoji: answers.reaction === true } }
 
     if (this.radio === null) return fail(sent, 'RADIO_OFFLINE')
 
@@ -162,7 +165,7 @@ export default class LoraCarrier extends EventEmitter {
       sent.id = randomId()
       sent.address = 'channel ' + index
       this._pending.set(sent.id, { sent, channel: true })
-      this.radio.send(out.text, { id: sent.id, channel: index })
+      this.radio.send(out.text, { id: sent.id, channel: index, ...reply })
       return sent
     }
 
@@ -174,7 +177,7 @@ export default class LoraCarrier extends EventEmitter {
     sent.id = randomId()
     sent.address = node
     this._pending.set(sent.id, { sent, channel: false })
-    this.radio.send(out.text, { to: nodeNum(node), id: sent.id })
+    this.radio.send(out.text, { to: nodeNum(node), id: sent.id, ...reply })
     return sent
   }
 

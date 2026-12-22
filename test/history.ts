@@ -1,9 +1,10 @@
 import test from 'brittle'
 import AnyPath from '../index.ts'
 import IrcCarrier from '../lib/irc.ts'
+import LoraCarrier from '../lib/lora.ts'
 import { Recorder, RemoteCarrier } from '../lib/history.ts'
 import type { Ask, Record } from '../lib/history.ts'
-import { FakeIrc, FakeLog, clock, peer, settle } from './fake.ts'
+import { FakeHeard, FakeIrc, FakeLog, clock, peer, settle } from './fake.ts'
 
 // Two of someone's devices, each with its own IRC carrier, its own history
 // core and outbox, and the other's core as a remote carrier. Neither is
@@ -530,4 +531,19 @@ test('a question asked long ago is skipped: nobody waits for its answer', async 
   )
   const answers = (await records(pi.history)).filter((r) => r.type === 'answer')
   t.is(answers.length, 0, 'and nothing written for good')
+})
+
+test('replies and reactions through another device’s radio go as text, as an ask can’t say what they answer', async (t) => {
+  const { c, phone, pi } = pair()
+  const { caps } = new LoraCarrier(new FakeHeard({ window: 60_000, now: c.now }))
+  t.is(caps.reactions, 'native')
+  const remote = new RemoteCarrier('lora via pi', 'lora', pi.history, phone.outbox, {
+    self: 'phone',
+    caps,
+    now: c.now
+  })
+  await pi.history.append({ type: 'carrier', at: 1000, via: 'lora', state: 'on', caps, peers: [] })
+  await remote.update()
+  t.is(remote.caps.reactions, 'text')
+  t.is(remote.caps.replies, 'text')
 })

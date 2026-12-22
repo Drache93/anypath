@@ -185,6 +185,19 @@ test('fails at once without a radio', (t) => {
   t.is(sent.address, null)
 })
 
+test('a reply or a reaction names the packet it answers', (t) => {
+  const { heard, lora, radio } = on()
+  heard.mark(IVAN)
+
+  lora.send(peer({ lora: ['2'] }, true), { text: 'on my way', answers: { id: 7 } })
+  lora.send(peer({ lora: [IVAN] }), { text: '👍', answers: { id: 8, reaction: true } })
+
+  t.alike(radio.sent[0].opts.reply, { id: 7, emoji: false })
+  t.alike(radio.sent[1].opts.reply, { id: 8, emoji: true })
+  t.is(radio.sent[1].text, '👍')
+  t.is(lora.caps.reactions, 'native')
+})
+
 test('fails at once for a channel with no radio channel', (t) => {
   const { lora, radio } = on()
 

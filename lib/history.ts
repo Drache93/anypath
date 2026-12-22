@@ -444,8 +444,15 @@ export class RemoteCarrier extends EventEmitter {
     } else if (record.type === 'carrier') {
       if (record.via !== this.network) return
       this.state = record.state
-      // Recorded before carriers said what they prove: nothing.
-      this.caps = { ...record.caps, proves: record.caps.proves ?? null, data: false }
+      // Recorded before carriers said what they prove: nothing. An ask
+      // doesn't carry what a message answers, so there it's written as text.
+      this.caps = {
+        ...record.caps,
+        proves: record.caps.proves ?? null,
+        data: false,
+        reactions: asText(record.caps.reactions),
+        replies: asText(record.caps.replies)
+      }
       this._peers = { at: record.at, seen: record.peers }
       this.emit('update')
     } else if (record.type === 'answer') {
@@ -463,6 +470,8 @@ export class RemoteCarrier extends EventEmitter {
     }
   }
 }
+
+const asText = (cap: 'native' | 'text' | null) => (cap === 'native' ? 'text' : cap)
 
 // An ask, as it comes out of another device's outbox: checked before it's
 // done, and capped, as a carrier's own sends are.

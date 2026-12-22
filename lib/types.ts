@@ -49,6 +49,11 @@ export interface Outgoing {
   text: string
   // Sent as `/me` does, where the carrier has it: what was done.
   action?: string
+  // The message it answers, by that carrier's own id for it, where replies
+  // and reactions are `native`: a reply, or a reaction with `text` the
+  // emoji. Other carriers leave it out, so there the app writes what's
+  // answered into `text`.
+  answers?: { id: number; reaction?: boolean }
   // For the app, not a person: sent instead of `text` by carriers whose
   // caps say `data`, and passed over by chat clients.
   data?: Data
@@ -159,7 +164,14 @@ export interface Radio extends EventEmitter {
   readonly nodes?: Map<number, { user: unknown }>
   send(
     text: string,
-    opts?: { to?: number; id?: number; wantAck?: boolean; channel?: number }
+    opts?: {
+      to?: number
+      id?: number
+      wantAck?: boolean
+      channel?: number
+      // The packet it answers: a reply, or an emoji on it.
+      reply?: { id: number; emoji?: boolean }
+    }
   ): boolean
 }
 
@@ -171,6 +183,12 @@ export interface RadioMessage {
   rssi: number
   hops: number
   direct: boolean
+  // Its packet's id, the radio's channel it came on, and the packet it
+  // answers (`emoji`: as a reaction), from a client that says.
+  id?: number
+  channel?: number
+  reply?: number | null
+  emoji?: boolean
 }
 
 export interface RadioAck {
