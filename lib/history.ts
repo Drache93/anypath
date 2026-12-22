@@ -594,6 +594,7 @@ function validMessage(message: any): message is Incoming {
     typeof message.text === 'string' &&
     message.text.length <= TEXT_MAX &&
     text(message.to) &&
+    (message.link === undefined || named(message.link)) &&
     (message.name === undefined || named(message.name)) &&
     text(message.action) &&
     text(message.id) &&

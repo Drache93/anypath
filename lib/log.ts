@@ -14,6 +14,7 @@ export interface Core extends EventEmitter {
   readonly key: Uint8Array | null
   readonly length: number
   readonly byteLength: number
+  readonly contiguousLength: number
   ready(): Promise<void>
   append(block: Uint8Array): Promise<{ length: number }>
   get(index: number, opts?: { timeout?: number }): Promise<Uint8Array>
@@ -100,8 +101,11 @@ interface Reader {
   again: boolean
   // A read again later, after a block that didn't come.
   retry: ReturnType<typeof setTimeout> | null
-  // The kind of link each block not read yet came over, by index.
-  links: Map<number, string>
+  // The kind of link each block not read yet came over, by index: null
+  // where the app gave it no name.
+  links: Map<number, string | null>
+  // Blocks before this came last run: how isn't known, nor waited for.
+  held: number
 }
 
 interface Conversation {
@@ -116,6 +120,8 @@ interface Conversation {
   // How far each of their logs had been read at your last answer.
   told: Map<string, number>
   timer: ReturnType<typeof setTimeout> | null
+  // Blocks of an append still under way that went out already.
+  early: [number, Transfer][]
 }
 
 interface Connection extends EventEmitter {
@@ -129,6 +135,10 @@ interface Transfer {
 }
 
 const MAX = 4096
+
+// How long a block here already waits to hear how it came, in ms: it can
+// be read just before its download is said.
+const TOLD = 1_000
 
 // The most logs in one conversation: devices of everyone in it.
 export const LOGS = 64
@@ -247,7 +257,8 @@ export default class LogCarrier extends EventEmitter {
       ready: Promise.resolve(),
       tail: Promise.resolve(),
       told: new Map(),
-      timer: null
+      timer: null,
+      early: []
     }
     conversation.devices = new Set(follow.devices)
     conversation.own = new Set(follow.own)
@@ -455,6 +466,9 @@ export default class LogCarrier extends EventEmitter {
         this._pending.set(id + ':' + (length - 1), sent)
         this._state.sent[id] = [...(this._state.sent[id] ?? []), [length - 1, sent.id]]
       }
+      const early = conversation.early
+      conversation.early = []
+      for (const [index, peer] of early) this._onupload(id, index, peer)
       this.emit('update')
     }
     conversation.tail = conversation.tail.then(write).catch((err: Error) => {
@@ -501,7 +515,8 @@ export default class LogCarrier extends EventEmitter {
       running: false,
       again: false,
       retry: null,
-      links: new Map()
+      links: new Map(),
+      held: Infinity
     }
     core.on('download', (index, _, peer) =>
       this._ondownload(reader, index as number, peer as Transfer)
@@ -511,6 +526,7 @@ export default class LogCarrier extends EventEmitter {
     core
       .ready()
       .then(() => {
+        reader.held = core.contiguousLength
         // No further than it will be read.
         core.download({ start: this._state.positions[log.key] ?? 0, end: this.maxEntries })
         return this._read(id, reader)
@@ -550,9 +566,13 @@ export default class LogCarrier extends EventEmitter {
           }, this.timeout)
           break
         }
+        if (this._named() && index >= reader.held && !reader.links.has(index)) {
+          // Not said in time: it, and any other here by now, came last run.
+          if (!(await told(core, index))) reader.held = core.length
+        }
         if (this._conversations.get(id)?.theirs.get(key) !== reader) break
         this._state.positions[key] = index + 1
-        const link = reader.links.get(index)
+        const link = reader.links.get(index) ?? null
         reader.links.delete(index)
         let entry: Entry
         try {
@@ -571,7 +591,7 @@ export default class LogCarrier extends EventEmitter {
           direct: true,
           at: Math.min(entry.at, this.now())
         }
-        if (link !== undefined) msg.link = link
+        if (link !== null) msg.link = link
         if (entry.type !== '') {
           msg.text = ''
           msg.data = { type: entry.type, body: entry.body }
@@ -645,28 +665,42 @@ export default class LogCarrier extends EventEmitter {
   // A block of theirs came: over which kind of link, until it's read. The
   // first one brought it, if two did.
   _ondownload(reader: Reader, index: number, peer: Transfer): void {
-    const link = this._linkOf(peer)
-    if (link === undefined || reader.links.has(index)) return
-    if (index >= (this._state.positions[reader.key] ?? 0)) reader.links.set(index, link)
+    if (reader.links.has(index) || index < (this._state.positions[reader.key] ?? 0)) return
+    reader.links.set(index, this._linkOf(peer))
   }
 
-  _linkOf(peer: Transfer): string | undefined {
-    return peer.stream ? this._links.get(peer.stream as object) : undefined
+  _linkOf(peer: Transfer): string | null {
+    return (peer.stream ? this._links.get(peer.stream as object) : undefined) ?? null
   }
 
-  // A block of yours went to a device: one of theirs has that message.
+  // Whether a link up now has a name to say.
+  _named(): boolean {
+    for (const conns of this._connections.values()) {
+      for (const conn of conns) if (this._links.has(conn)) return true
+    }
+    return false
+  }
+
+  // A block of yours went to a device: one of theirs has that message. It
+  // can go before its append is done, and is looked at again then.
   _onupload(id: string, index: number, peer: Transfer): void {
-    const sent = this._pending.get(id + ':' + index)
     const conversation = this._conversations.get(id)
-    if (sent === undefined || conversation === undefined) return
-    const link = this._linkOf(peer)
-    if (link !== undefined) sent.link = link
+    if (conversation === undefined) return
+    const sent = this._pending.get(id + ':' + index)
+    if (sent === undefined) {
+      if (index >= (this._state.written[id] ?? 0)) conversation.early.push([index, peer])
+      return
+    }
     const device =
       (peer.stream ? this._devices.get(peer.stream as object) : undefined) ??
       (peer.remotePublicKey ? b4a.toString(peer.remotePublicKey, 'hex') : null)
-    if (device !== null && conversation.devices.has(device)) {
+    const theirs = device !== null && conversation.devices.has(device)
+    if (!theirs && sent.state !== 'sending') return
+    const link = this._linkOf(peer)
+    if (link !== null) sent.link = link
+    if (theirs) {
       this._deliver(id, (i) => i === index)
-    } else if (sent.state === 'sending') {
+    } else {
       sent.state = 'relayed'
       this.emit('sent', sent)
     }
@@ -703,6 +737,22 @@ function stopRetry(reader: Reader): void {
   if (reader.retry === null) return
   clearTimeout(reader.retry)
   reader.retry = null
+}
+
+// Whether how a block came is said soon.
+function told(core: Core, index: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const done = (yes: boolean) => {
+      clearTimeout(timer)
+      core.off('download', on)
+      resolve(yes)
+    }
+    const on = (i: unknown) => {
+      if (i === index) done(true)
+    }
+    const timer = setTimeout(() => done(false), TOLD)
+    core.on('download', on)
+  })
 }
 
 function name(id: string): string {
