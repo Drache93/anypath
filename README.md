@@ -27,7 +27,7 @@
 anypath is a library for mesh and off-grid messaging clients. You hand it every way the device has of reaching someone (a Meshtastic radio, Nostr relays, an IRC connection, a Hyperswarm, a Bluetooth swarm, a speaker and a microphone) and it tells you which of them are up, what each can carry, who each reaches right now, and which one to use for a message. One person, one conversation, whichever path carried each line.
 
 ```
-npm install anypath
+npm install github:Drache93/anypath
 ```
 
 ## Why
@@ -41,7 +41,7 @@ It's built on a few rules that I think every mesh client should follow, and that
 - **One message goes one way.** anypath never sends the same message over two paths. Bridges already copy LoRa onto IRC and back, so sending both ways means everyone on a stock client sees it twice, and it burns airtime the whole mesh shares.
 - **It never falls back behind your back.** If a radio message isn't delivered, `send` says so and lists the other ways in `next`; retrying over IRC or Nostr is the user's choice, because they know whether it was urgent and the library doesn't.
 - **It knows before it sends.** Every carrier says how many bytes it takes, whether it can address one person, whether it gets receipts and whether it's encrypted, so a client can show what will work before the user hits send, and something too long fails at once with `TOO_LONG` instead of being chopped up on air.
-- **Nobody else has to install anything.** Each carrier speaks its network's own protocol, so the people you write to keep their stock Meshtastic app, IRC client or Nostr app.
+- **On the networks people already use, nobody else has to install anything.** LoRa, IRC, Nostr, Bitchat places and ntfy topics each speak that network's own protocol, so the people you write to keep their stock Meshtastic app, IRC client or Nostr app.
 - **Private talk on private paths.** Public channels are for finding people and local news; anything meant for one person goes on a path that's encrypted end to end. See [Security and trust](#security-and-trust).
 
 <p align="center">
@@ -139,9 +139,9 @@ A `Peer` is just a map from carrier name to that person's addresses on it. The a
 
 The goal is messaging you can trust over whatever path is available, and private by default. Where that stands today:
 
-- **What's encrypted.** Hyperswarm and Bluetooth are Noise streams, end to end. Nostr direct messages and private ntfy are sealed to their reader, so a relay or server sees only that something was sent, and each log has a key of its own. LoRa direct messages are encrypted between radios by Meshtastic firmware 2.5 and later. LoRa channel text is readable by anyone with the channel key, IRC by the server and any bridge, an ntfy topic by its server, and a Bitchat place by everyone, so every carrier says so in `caps.private` and the app can show it next to the send button.
+- **What's encrypted.** Hyperswarm and Bluetooth are Noise streams, end to end. Nostr direct messages and private ntfy are sealed to their reader: a Nostr relay sees who a message is for, but not who wrote it or what it says, and an ntfy server only that something was sent. Each log has a key of its own. LoRa direct messages are encrypted between radios by Meshtastic firmware 2.5 and later. LoRa channel text is readable by anyone with the channel key, IRC by the server and any bridge, an ntfy topic by its server, and a Bitchat place by everyone, so every carrier says so in `caps.private` and the app can show it next to the send button.
 - **Who sent it.** Encryption says who can read a message, not who wrote it. Each incoming message carries `proof` when something proved its sender: `{ kind: 'key', key }` when it's signed by a key only they hold (a Nostr seal), came over a Noise stream from that key, or sits in a log only their device writes; `{ kind: 'server', key: account }` when an IRC server names the account. With no `proof`, the sender's name is only a claim: an IRC nick, a radio's name, or anything a bridge relays. `caps.proves` says which a carrier can give. Matching a key to a person is the app's job: it should trust a key it got from them in person, not one a path handed it. A log's proof is the key of the log their device writes, to match against the log keys the app was handed (your own devices' logs carry none). A stream's proof is the key at the far end of that connection, which on Bluetooth may be a key new each session rather than anyone's identity. An IRC account is only unique on its server, and a bridge's nicks may all share one: keep the server with it.
-- **Data for the app.** Where `caps.data` is set (Nostr, the log carrier), `send(peer, { text: '', data: { type, body } })` carries something the app says to itself on another device, such as a person's new keys, with the same `proof` as a message. On Nostr it's sealed as application data (kind 30078, the type in its `d` tag), which chat clients pass over; in a log it follows an entry's other fields, so older readers see an answer only. A data message is only as trusted as its `proof`: act on it only when that key is one you already trust for that person. Its type must not be empty. Relays can deliver an old one again or out of order, so a body that replaces an earlier one should carry its own order (a rising number) and the app should ignore anything not newer than what it has. In a log, `delivered` means the entry was replicated to them, not that their app understood it.
+- **Data for the app.** Where `caps.data` is set (Nostr, private ntfy, the log carrier), `send(peer, { text: '', data: { type, body } })` carries something the app says to itself on another device, such as a person's new keys, with the same `proof` as a message. On Nostr it's sealed as application data (kind 30078, the type in its `d` tag), which chat clients pass over; in a log it follows an entry's other fields, so older readers see an answer only. A data message is only as trusted as its `proof`: act on it only when that key is one you already trust for that person. Its type must not be empty. Relays can deliver an old one again or out of order, so a body that replaces an earlier one should carry its own order (a rising number) and the app should ignore anything not newer than what it has. In a log, `delivered` means the entry was replicated to them, not that their app understood it.
 - **Checked before it's read.** A message longer than a carrier carries is refused unread: the stream carriers hang up on that peer, as they do on anything that doesn't decode, and sound drops it. A stream message nobody answers in 30 s fails with `TIMEOUT` rather than hanging around forever.
 - **A key per carrier.** Bluetooth should advertise its own key pair, never the one used on the DHT, so being near someone doesn't link you to your internet identity.
 
@@ -163,9 +163,9 @@ And the plan for the rest, which shapes how carriers are added:
 
 Every carrier: `{ name, state, live, enabled, caps, peers }`.
 
-#### `paths.options(peer, { size })`
+#### `paths.options(peer, { size, data })`
 
-The carriers that could take a message of `size` bytes to `peer`, those reaching them `now` before those that `maybe` could, each in preferred order.
+The carriers that could take a message of `size` bytes to `peer` (with `data`, those that carry data for the app), those reaching them `now` before those that `maybe` could, each in preferred order.
 
 #### `paths.route()`
 
@@ -173,7 +173,7 @@ The first enabled carrier that is live, else the last enabled one, else `null`.
 
 #### `paths.send(peer, { text, action, answers, data }, { via })`
 
-Over `via`, or the best option, or the route. Returns a `Sent`: `{ id, via, state, reason, address, as, next }`. It never falls back by itself; `next` names the other options.
+Over `via`, or the best option, or the route. Returns a `Sent`: `{ id, via, state, reason, address, as, next, ref }`, `ref` being the network's own id for the message where it has one (Nostr). It never falls back by itself; `next` names the other options.
 
 #### `paths.enable(name, on)`, `paths.enabled(name)`
 
