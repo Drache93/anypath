@@ -45,6 +45,9 @@ const REMEMBER = 10_000
 // What a cell's activity keeps: people and messages in the last hour, at
 // most this many of each, so a flood can't grow it without end.
 const KEEP = 1000
+// How many of a cell's events are remembered as counted: its messages, and
+// a while of heartbeats.
+const COUNTED = 5000
 
 interface Relay {
   url: string
@@ -71,6 +74,8 @@ interface Activity {
   people: Map<string, number>
   messages: number[]
   last: number | null
+  // The events counted, as each relay sends its own copy.
+  ids: Set<string>
 }
 
 export interface Busy {
@@ -123,6 +128,8 @@ export default class GeoCarrier extends EventEmitter {
   _cells: Set<string>
   _watched: Set<string>
   _activity: Map<string, Activity>
+  // Relays kept only for the cells watched, by URL.
+  _aside: Set<string>
   _keys: Map<string, { secret: Uint8Array; publicKey: string }>
   _mine: Set<string>
   _relays: Map<string, Relay>
@@ -158,6 +165,7 @@ export default class GeoCarrier extends EventEmitter {
     this._cells = new Set()
     this._watched = new Set()
     this._activity = new Map()
+    this._aside = new Set()
     this._keys = new Map()
     this._mine = new Set()
     this._relays = new Map()
@@ -171,7 +179,7 @@ export default class GeoCarrier extends EventEmitter {
   }
 
   get state(): CarrierState {
-    if (this._relays.size === 0) return 'off'
+    if ([...this._relays.keys()].every((url) => this._aside.has(url))) return 'off'
     return this.live() ? 'on' : 'connecting'
   }
 
@@ -216,6 +224,21 @@ export default class GeoCarrier extends EventEmitter {
     }
     this._watched = next
     for (const relay of this._relays.values()) this._subscribe(relay)
+  }
+
+  // Relays attached only for the cells watched: they aren't told the ones
+  // followed, and get no messages or presence. Replaces those named before; a
+  // relay can be named before it's attached.
+  aside(urls: string[]): void {
+    const before = this._aside
+    this._aside = new Set(urls)
+    let changed = false
+    for (const relay of this._relays.values()) {
+      if (before.has(relay.url) === this._aside.has(relay.url)) continue
+      this._subscribe(relay)
+      changed = true
+    }
+    if (changed) this.emit('update')
   }
 
   // How busy a cell followed or watched is: others here in the last few
@@ -266,7 +289,9 @@ export default class GeoCarrier extends EventEmitter {
   }
 
   live(): boolean {
-    for (const relay of this._relays.values()) if (relay.on) return true
+    for (const relay of this._relays.values()) {
+      if (relay.on && !this._aside.has(relay.url)) return true
+    }
     return false
   }
 
@@ -348,9 +373,9 @@ export default class GeoCarrier extends EventEmitter {
     return pure.finalizeEvent({ kind, created_at: created, tags, content }, this._key(cell).secret)
   }
 
-  // To every relay that's on; how many that was.
+  // To every relay that's on for the cells followed; how many that was.
   _publish(event: Event): number {
-    const relays = [...this._relays.values()].filter((r) => r.on)
+    const relays = [...this._relays.values()].filter((r) => r.on && !this._aside.has(r.url))
     for (const relay of relays) {
       relay.waiting.add(event.id)
       relay.socket.write(JSON.stringify(['EVENT', event]))
@@ -359,7 +384,8 @@ export default class GeoCarrier extends EventEmitter {
   }
 
   _subscribe(relay: Relay): void {
-    const cells = new Set([...this._cells, ...this._watched])
+    const followed = this._aside.has(relay.url) ? [] : this._cells
+    const cells = new Set([...followed, ...this._watched])
     // A new id each time, so an answer to an earlier ask can't be taken for
     // one to this.
     if (relay.sub !== '') relay.socket.write(JSON.stringify(['CLOSE', relay.sub]))
@@ -439,22 +465,27 @@ export default class GeoCarrier extends EventEmitter {
   _event(relay: Relay, event: unknown): void {
     if (!isEvent(event)) return
     if (event.kind !== MESSAGE && event.kind !== PRESENCE) return
-    if (this._ids.has(event.id) || this._mine.has(event.pubkey)) return
+    if (this._mine.has(event.pubkey)) return
     const cell = tag(event, 'g')
     if (cell === null) return
     const followed = this._cells.has(cell)
     if (!followed && !this._watched.has(cell)) return
+    // Counted and delivered apart: a cell watched before it's followed still
+    // brings its messages in, and one dropped and watched again counts anew.
+    const counted = this._activity.get(cell)?.ids.has(event.id) ?? false
+    const taken = this._ids.has(event.id)
+    if (counted && (taken || !followed)) return
     if (!pure.verifyEvent(event)) return
     // Older than we asked for: the relay ignored the filter.
     if (event.created_at < relay.asked - LOOKBACK) return
     const old = relay.replaying && event.created_at < relay.asked
-    this._remember(event.id)
-    this._count(cell, event)
+    if (!counted) this._count(cell, event)
 
-    if (!followed) {
+    if (!followed || taken) {
       this.emit('update')
       return
     }
+    this._remember(event.id)
 
     const nick = tag(event, 'n')
     const known = this._seen.get(event.pubkey)
@@ -486,9 +517,12 @@ export default class GeoCarrier extends EventEmitter {
     const at = Math.min(event.created_at * 1000, now)
     let activity = this._activity.get(cell)
     if (activity === undefined) {
-      activity = { people: new Map(), messages: [], last: null }
+      activity = { people: new Map(), messages: [], last: null, ids: new Set() }
       this._activity.set(cell, activity)
     }
+
+    activity.ids.add(event.id)
+    if (activity.ids.size > COUNTED) activity.ids.delete(activity.ids.values().next().value!)
 
     const old = now - LOOKBACK * 1000
     for (const [key, seen] of activity.people) if (seen < old) activity.people.delete(key)
