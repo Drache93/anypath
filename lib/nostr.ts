@@ -233,14 +233,16 @@ export default class NostrCarrier extends EventEmitter {
     sent.address = keys[0]
     // Data is sealed like a message, as application data (NIP-78), which
     // chat clients pass over.
-    const wrap =
+    // A message as NIP-17 makes one, by hand so its rumor's id is known:
+    // the same id the recipient gets, whichever way it reaches them.
+    const rumor = nip59.createRumor(
       data === null
-        ? nip17.wrapEvent(this._secret, { publicKey: sent.address }, text)
-        : nip59.wrapEvent(
-            { kind: DATA, content: data.body, tags: [['d', data.type]] },
-            this._secret,
-            sent.address
-          )
+        ? { kind: 14, content: text, tags: [['p', sent.address]] }
+        : { kind: DATA, content: data.body, tags: [['d', data.type]] },
+      this._secret
+    )
+    const wrap = nip59.createWrap(nip59.createSeal(rumor, this._secret, sent.address), sent.address)
+    sent.ref = rumor.id
     const relays = [...this._relays.values()].filter((r) => r.on)
     this._pending.set(wrap.id, { sent, left: relays.length })
     for (const relay of relays) {
@@ -376,13 +378,36 @@ export default class NostrCarrier extends EventEmitter {
     // and now if it says nothing a date can be: a relay that held it while
     // the other side couldn't reach one hands it over late. Not `at`, which
     // says it came from another device's history.
+    // The rumor's id, as its sender's `Sent.ref` says: worked out from what
+    // it holds, never taken from what it claims.
+    let id: string | undefined
+    try {
+      id = pure.getEventHash(rumor)
+    } catch {
+      id = undefined
+    }
     const date = typeof rumor.created_at === 'number' ? Math.floor(rumor.created_at) * 1000 : NaN
     const written = Number.isFinite(date) ? Math.max(0, Math.min(date, this.now())) : this.now()
     if (type !== undefined && type !== null) {
       const data = { type, body: rumor.content }
-      this.emit('message', { via: this.name, from, text: '', data, proof, written })
+      this.emit('message', {
+        via: this.name,
+        from,
+        text: '',
+        data,
+        proof,
+        written,
+        ...(id === undefined ? {} : { id })
+      })
     } else {
-      this.emit('message', { via: this.name, from, text: rumor.content, proof, written })
+      this.emit('message', {
+        via: this.name,
+        from,
+        text: rumor.content,
+        proof,
+        written,
+        ...(id === undefined ? {} : { id })
+      })
     }
     this.emit('update')
   }

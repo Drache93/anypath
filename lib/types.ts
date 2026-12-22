@@ -84,6 +84,9 @@ export interface Sent {
   // The other carriers that could take it, best first, for a retry the
   // user chooses.
   next: string[]
+  // The message's own id where the network names one, the same the
+  // recipient gets as `Incoming.id`: Nostr's rumor id.
+  ref?: string
 }
 
 // A message that came in over a carrier.
