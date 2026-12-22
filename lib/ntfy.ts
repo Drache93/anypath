@@ -1,6 +1,6 @@
 import EventEmitter from 'bare-events'
 import b4a from 'b4a'
-import type { Caps, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
+import type { Caps, CarrierState, Incoming, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
 
 const CAPS: Caps = {
   // ntfy turns longer messages into attachments.
@@ -24,6 +24,12 @@ const CAPS: Caps = {
 const MAX_FRAME = 65536
 // Message ids remembered to drop repeats.
 const REMEMBER = 10_000
+// And how many of them are saved for each server.
+const KEEP = 1000
+// How far back from the last message to ask, in seconds: a server sends a
+// scheduled message up to a while after it was due, so one can be older than
+// the last seen.
+const LATE = 60
 
 // The slice of a WebSocket the carrier reads. Events: data (one frame,
 // string or bytes), close.
@@ -33,19 +39,48 @@ export interface Socket extends EventEmitter {
 
 // What the app does for the carrier: open a WebSocket to a URL, and publish
 // text to a topic's URL over HTTPS, answering with the status and, on
-// success, the new message's id. Auth, if the server wants it, is the app's.
+// success, the new message's id and time. Auth, if the server wants it, is the app's.
 export interface Ntfy {
   open(url: string): Socket
-  publish(url: string, text: string): Promise<{ status: number; id: string | null }>
+  publish(
+    url: string,
+    text: string
+  ): Promise<{ status: number; id: string | null; time?: number | null }>
+}
+
+// What the app saves between runs and hands back, as `toJSON()` gives it: for
+// each server, how far it was read. All times are the server's, in seconds.
+export interface NtfyState {
+  [origin: string]: {
+    since: number | null
+    // Each topic, and when it was followed.
+    topics: Record<string, number | null>
+    // The last message ids seen, each with when it was sent.
+    seen: [string, number][]
+  }
+}
+
+interface Saved {
+  since: number | null
+  topics: Map<string, number | null>
+  seen: [string, number][]
 }
 
 interface Server {
   origin: string
-  topics: Set<string>
+  // Each topic, and when it was followed: null until the server says what
+  // time it is. Nothing older comes in.
+  topics: Map<string, number | null>
   socket: Socket | null
   open: boolean
-  // The last message id seen, to ask for what came since on resubscribing.
-  last: string | null
+  // When this subscription opened: what's older was missed, and is sent now.
+  opened: number
+  // Everything sent up to here was seen, so what came since is asked for. A
+  // time and not the last id: ids go by when a message was published, and one
+  // scheduled earlier would be passed over.
+  since: number | null
+  // Message ids seen, with when they were sent, to drop repeats.
+  seen: Map<string, number>
   off: () => void
 }
 
@@ -55,7 +90,10 @@ interface Server {
 // sending publishes over HTTPS. Not private: the server reads everything.
 //
 // A dropped subscription stays dropped until the app calls `reconnect`,
-// which asks for everything since the last message seen.
+// which asks for everything since the last message seen. So does the next run,
+// given what `toJSON()` said as `state`: what came while the app was closed
+// comes in then, for as long as the server keeps it (12 hours, unless it's set
+// up otherwise).
 //
 // Events: update, sent (Sent), message (Incoming).
 export default class NtfyCarrier extends EventEmitter {
@@ -65,18 +103,15 @@ export default class NtfyCarrier extends EventEmitter {
   ntfy: Ntfy
 
   _servers: Map<string, Server>
-  _ids: Set<string>
+  _saved: Map<string, Saved>
   // Our own messages, by id, and those still being published, by topic and
   // text: their echoes aren't news.
   _ours: Set<string>
   _publishing: Map<string, number>
-  _held: Map<
-    string,
-    { id: string; incoming: { via: string; from: string; to: string; text: string } }[]
-  >
+  _held: Map<string, { id: string; incoming: Incoming }[]>
   _nextId: number
 
-  constructor(ntfy: Ntfy, opts: { name?: string; now?: () => number } = {}) {
+  constructor(ntfy: Ntfy, opts: { name?: string; now?: () => number; state?: NtfyState } = {}) {
     super()
 
     this.name = opts.name ?? 'ntfy'
@@ -85,7 +120,10 @@ export default class NtfyCarrier extends EventEmitter {
     this.ntfy = ntfy
 
     this._servers = new Map()
-    this._ids = new Set()
+    this._saved = new Map()
+    for (const [origin, { since, topics, seen }] of Object.entries(opts.state ?? {})) {
+      this._saved.set(origin, { since, topics: new Map(Object.entries(topics)), seen })
+    }
     this._ours = new Set()
     this._publishing = new Map()
     this._held = new Map()
@@ -106,11 +144,21 @@ export default class NtfyCarrier extends EventEmitter {
     const { origin, topic } = parse(url)
     let server = this._servers.get(origin)
     if (server === undefined) {
-      server = { origin, topics: new Set(), socket: null, open: false, last: null, off: () => {} }
+      const saved = this._saved.get(origin)
+      server = {
+        origin,
+        topics: new Map(),
+        socket: null,
+        open: false,
+        opened: 0,
+        since: saved?.since ?? null,
+        seen: new Map(saved?.seen),
+        off: () => {}
+      }
       this._servers.set(origin, server)
     }
     if (server.topics.has(topic)) return
-    server.topics.add(topic)
+    server.topics.set(topic, this._saved.get(origin)?.topics.get(topic) ?? null)
     this._subscribe(server)
   }
 
@@ -122,11 +170,14 @@ export default class NtfyCarrier extends EventEmitter {
       return // not a topic URL, so never followed
     }
     const { origin, topic } = parsed
+    // Followed again later, it starts from then.
+    this._saved.get(origin)?.topics.delete(topic)
     const server = this._servers.get(origin)
     if (server === undefined || !server.topics.delete(topic)) return
     if (server.topics.size === 0) {
       this._hangUp(server)
       this._servers.delete(origin)
+      this._saved.delete(origin)
       this.emit('update')
       return
     }
@@ -175,8 +226,8 @@ export default class NtfyCarrier extends EventEmitter {
     this._publishing.set(key, (this._publishing.get(key) ?? 0) + 1)
 
     this.ntfy.publish(sent.address, text).then(
-      ({ status, id }) => this._published(sent, key, status, id),
-      () => this._published(sent, key, 0, null)
+      ({ status, id, time }) => this._published(sent, key, status, id, time ?? null),
+      () => this._published(sent, key, 0, null, null)
     )
     return sent
   }
@@ -185,7 +236,7 @@ export default class NtfyCarrier extends EventEmitter {
   peers(): Seen[] {
     const seen: Seen[] = []
     for (const server of this._servers.values()) {
-      for (const topic of server.topics) {
+      for (const topic of server.topics.keys()) {
         seen.push({
           carrier: this.name,
           address: server.origin + '/' + topic,
@@ -199,12 +250,39 @@ export default class NtfyCarrier extends EventEmitter {
     return seen
   }
 
-  _published(sent: Sent, key: string, status: number, id: string | null): void {
+  // What to save, and hand back as `state` on the next run.
+  toJSON(): NtfyState {
+    const state: NtfyState = {}
+    for (const { origin, since, topics, seen } of this._servers.values()) {
+      state[origin] = {
+        since,
+        topics: Object.fromEntries(topics),
+        // However old: a server's clock put back brings `since` back too.
+        seen: [...seen].slice(-KEEP)
+      }
+    }
+    return state
+  }
+
+  _published(
+    sent: Sent,
+    key: string,
+    status: number,
+    id: string | null,
+    time: number | null
+  ): void {
     const left = this._publishing.get(key)! - 1
     if (left === 0) this._publishing.delete(key)
     else this._publishing.set(key, left)
 
-    if (id !== null) this._ours.add(id)
+    if (id !== null) {
+      this._ours.add(id)
+      // Its echo may only come next run, when `_ours` is gone.
+      const server = this._servers.get(parse(sent.address!).origin)
+      if (server !== undefined && !server.seen.has(id)) {
+        this._remember(server, id, time ?? this._seconds())
+      }
+    }
     // What came in while it was being published: ours dropped, the rest let
     // through as soon as nothing is in flight for that text.
     const held = left === 0 ? (this._held.get(key) ?? []) : []
@@ -223,8 +301,8 @@ export default class NtfyCarrier extends EventEmitter {
   _subscribe(server: Server): void {
     this._hangUp(server)
 
-    const topics = [...server.topics].join(',')
-    const since = server.last === null ? '' : '?since=' + encodeURIComponent(server.last)
+    const topics = [...server.topics.keys()].join(',')
+    const since = server.since === null ? '' : '?since=' + (server.since - LATE)
     const socket = this.ntfy.open(wsOrigin(server.origin) + '/' + topics + '/ws' + since)
 
     const ondata = (data: any) => this._ondata(server, data)
@@ -268,21 +346,36 @@ export default class NtfyCarrier extends EventEmitter {
 
     if (m.event === 'open' && !server.open) {
       server.open = true
+      server.opened = Number.isInteger(m.time) ? m.time : this._seconds()
+      // Never later than the server's own clock, which may have been put back.
+      server.since = Math.min(server.since ?? this._seconds(), server.opened)
+      for (const [topic, from] of server.topics) {
+        server.topics.set(topic, Math.min(from ?? server.opened, server.opened))
+      }
       this.emit('update')
       return
     }
     if (m.event !== 'message' || typeof m.id !== 'string' || typeof m.message !== 'string') return
     if (typeof m.topic !== 'string' || !server.topics.has(m.topic)) return
     if (b4a.byteLength(m.message) > this.caps.text) return
-    if (this._ids.has(m.id)) return
-    this._remember(m.id)
-    server.last = m.id
+    const time = Number.isInteger(m.time) ? m.time : this._seconds()
+    // From before the topic was followed.
+    if (time < (server.topics.get(m.topic) ?? 0)) return
+    // Never from later than now, or a wrong date would skip what's next.
+    // Nor from a live message just after opening: it can come ahead of what
+    // was missed, which would be lost if the connection dropped then.
+    if (server.open && (time < server.opened || time >= server.opened + LATE)) {
+      server.since = Math.max(server.since ?? 0, Math.min(time, this._seconds()))
+    }
+    if (server.seen.has(m.id)) return
+    this._remember(server, m.id, time)
     if (this._ours.has(m.id)) return
 
     const url = server.origin + '/' + m.topic
     const text =
       typeof m.title === 'string' && m.title !== '' ? m.title + ': ' + m.message : m.message
-    const incoming = { via: this.name, from: url, to: url, text }
+    const incoming: Incoming = { via: this.name, from: url, to: url, text }
+    if (time < server.opened) incoming.at = time * 1000
 
     // Perhaps the echo of one of ours, still being published: held until
     // its id is known.
@@ -296,13 +389,17 @@ export default class NtfyCarrier extends EventEmitter {
     this._emit(incoming)
   }
 
-  _emit(incoming: { via: string; from: string; to: string; text: string }): void {
+  _emit(incoming: Incoming): void {
     this.emit('message', incoming)
   }
 
-  _remember(id: string): void {
-    this._ids.add(id)
-    if (this._ids.size > REMEMBER) this._ids.delete(this._ids.values().next().value!)
+  _remember(server: Server, id: string, time: number): void {
+    server.seen.set(id, time)
+    if (server.seen.size > REMEMBER) server.seen.delete(server.seen.keys().next().value!)
+  }
+
+  _seconds(): number {
+    return Math.floor(this.now() / 1000)
   }
 }
 

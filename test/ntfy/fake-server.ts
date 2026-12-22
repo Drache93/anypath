@@ -20,6 +20,8 @@ export default class FakeNtfy {
   status: number
   // Send a subscriber the echo of a publish before answering it.
   echoFirst: boolean
+  // The server's clock, in seconds.
+  time: number
 
   _next: number
 
@@ -29,6 +31,7 @@ export default class FakeNtfy {
     this.sockets = []
     this.status = 200
     this.echoFirst = false
+    this.time = 1700000000
     this._next = 1
   }
 
@@ -41,13 +44,16 @@ export default class FakeNtfy {
     }
     const socket = new FakeSocket(this, topics.split(','), parsed.searchParams.get('since'))
     this.sockets.push(socket)
-    socket.send({ id: 'o', time: 0, event: 'open', topic: topics, message: '' })
+    socket.send({ id: 'o', time: this.time, event: 'open', topic: topics, message: '' })
     for (const m of socket.missed()) socket.send(m)
     return socket
   }
 
   // The app's HTTP publisher, for the carrier.
-  async publish(url: string, body: string): Promise<{ status: number; id: string | null }> {
+  async publish(
+    url: string,
+    body: string
+  ): Promise<{ status: number; id: string | null; time?: number }> {
     await Promise.resolve()
     if (this.status !== 200) return { status: this.status, id: null }
     const topic = new URL(url).pathname.slice(1)
@@ -56,14 +62,18 @@ export default class FakeNtfy {
       for (const s of this.sockets) if (s.wants(m)) s.send(m)
       await new Promise((resolve) => setTimeout(resolve, 0))
     }
-    return { status: 200, id: m.id }
+    return { status: 200, id: m.id, time: m.time }
   }
 
   // A message from anyone else, as if published by another client.
-  post(topic: string, message: string, opts: { title?: string; silent?: boolean } = {}): Message {
+  post(
+    topic: string,
+    message: string,
+    opts: { title?: string; silent?: boolean; time?: number } = {}
+  ): Message {
     const m: Message = {
       id: 'm' + this._next++,
-      time: 1700000000,
+      time: opts.time ?? this.time,
       event: 'message',
       topic,
       message
@@ -93,13 +103,13 @@ export class FakeSocket extends EventEmitter {
     return this.topics.includes(m.topic)
   }
 
-  // Cached messages it asked for with `since`: all, or after a message id.
+  // Cached messages it asked for with `since`: from that time on, oldest
+  // first.
   missed(): Message[] {
     if (this.since === null) return []
-    const all = this.server.messages.filter((m) => this.wants(m))
-    if (this.since === 'all') return all
-    const at = all.findIndex((m) => m.id === this.since)
-    return at === -1 ? all : all.slice(at + 1)
+    return this.server.messages
+      .filter((m) => this.wants(m) && m.time >= Number(this.since))
+      .sort((a, b) => a.time - b.time)
   }
 
   send(m: unknown): void {
