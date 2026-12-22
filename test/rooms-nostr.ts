@@ -281,3 +281,36 @@ test('what a relay makes up changes nothing', async (t) => {
   t.is(picture(ana.rooms), 'a cat')
   t.alike(relay.events, [ours])
 })
+
+test('a slow relay is waited for while it keeps sending', async (t) => {
+  const c = clock(NOW)
+  const relay = new FakeRelay()
+  const boyan = await member(BOYAN, c, [relay])
+  boyan.rooms.put('home', 'picture', cat, SHARED)
+  boyan.rooms.put('home', 'profile', cat)
+  await settle()
+  const [one, two] = relay.events
+  relay.events = []
+
+  const ana = new Rooms(ANA, { now: c.now, shared: ['picture'] })
+  const paths = new RoomRelays(ana, { now: c.now })
+  ana.follow('home', SECRET)
+  const socket = relay.connect()
+  let sub = ''
+  socket._onmessage = ([type, id]: any[]) => {
+    if (type === 'REQ') sub = id
+  }
+  paths.attach(relay.url, socket)
+  const first = sub
+  for (const event of [one, two]) {
+    c.tick(25_000)
+    socket.raw(JSON.stringify(['EVENT', sub, event]))
+    await settle()
+    paths.check()
+  }
+  socket.raw(JSON.stringify(['EOSE', sub]))
+  await settle()
+  t.is(sub, first, 'asked once')
+  t.is(ana.records('home').length, 2)
+  t.ok(paths.live())
+})

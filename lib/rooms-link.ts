@@ -217,7 +217,7 @@ export default class RoomLinks {
     const held = new Set(this.rooms.events(link.id).map((e) => e.tags[0][1]))
     for (const name of names) if (held.has(name as string)) link.queue.add(name as string)
     // Not now: while a message is read, the mux says there's always room.
-    queueMicrotask(() => this._send(link))
+    setTimeout(() => this._send(link), 0)
   }
 
   _send(link: Channel): void {

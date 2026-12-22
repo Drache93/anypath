@@ -236,7 +236,11 @@ export default class RoomRelays extends EventEmitter {
     else if (type === 'OK' && typeof a === 'string') this._ok(relay, a, b === true, reason)
     else if (type === 'EOSE' && relay.subs.has(a)) this._answered(relay, a, 'served')
     else if (type === 'CLOSED' && relay.subs.has(a)) this._closed(relay, a, b)
-    else if (type === 'EVENT' && relay.subs.has(a)) this._event(relay, b)
+    else if (type === 'EVENT' && relay.subs.has(a)) {
+      // Still sending, however slowly: the other rooms wait behind this one.
+      for (const sub of relay.subs.values()) sub.at = this._seconds()
+      this._event(relay, b)
+    }
   }
 
   _answerAuth(relay: Relay, challenge: string): void {
