@@ -371,11 +371,17 @@ export default class NostrCarrier extends EventEmitter {
     this._senders.set(from, this.now())
     // The seal is signed by its sender's key, checked by unwrapEvent.
     const proof = { kind: 'key' as const, key: from }
+    // When its sender wrote it: the rumor's own date, which the seal and
+    // wrap hide behind random ones. Never later than now, and now if it
+    // says nothing a date can be: a relay that held it while the other side
+    // couldn't reach one hands it over late.
+    const written = typeof rumor.created_at === 'number' ? rumor.created_at * 1000 : NaN
+    const said = Number.isFinite(written) ? Math.min(written, this.now()) : this.now()
     if (type !== undefined && type !== null) {
       const data = { type, body: rumor.content }
-      this.emit('message', { via: this.name, from, text: '', data, proof })
+      this.emit('message', { via: this.name, from, text: '', data, proof, at: said })
     } else {
-      this.emit('message', { via: this.name, from, text: rumor.content, proof })
+      this.emit('message', { via: this.name, from, text: rumor.content, proof, at: said })
     }
     this.emit('update')
   }
