@@ -144,6 +144,7 @@ export class Recorder extends EventEmitter {
     read()
     return () => {
       stopped = true
+      outbox.off('append', read)
     }
   }
 
