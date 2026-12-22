@@ -14,13 +14,15 @@ export const KIND = 30078
 // sealed and padded, the largest still fits a relay's frame.
 export const RECORD = 16 * 1024
 const SLOT = 64
-// Records kept per room, and per author in it, so nobody can grow it without
-// end or take all of it.
+// Records kept per room, and per author in it: past either, the oldest goes,
+// as someone's old phone would, and everyone keeps the same ones.
 export const RECORDS = 256
 export const EACH = 8
 // How far ahead of our clock a record may be dated, in seconds: further, and
 // it couldn't be replaced for as long.
 export const AHEAD = 60 * 60
+// What replaces a record dated at that limit is dated just past it.
+const GRACE = 60
 
 export interface RoomRecord {
   slot: string
@@ -55,7 +57,7 @@ export interface RoomsState {
 // Small sealed records shared by everyone who holds a room's secret. A record
 // has a slot, a name the app picks, and the newest in a slot replaces the one
 // before. Each author has slots of their own, which nobody else can write;
-// a shared slot is everyone's.
+// a shared slot is everyone's, and only those the app names are taken.
 //
 // A record is an event signed by its author, sealed inside one signed by a
 // key from the room's secret. Both carry the same date, and the inner one
@@ -79,17 +81,23 @@ export default class Rooms extends EventEmitter {
   _author: Uint8Array
   _rooms: Map<string, Room>
   _byKey: Map<string, Room>
+  _shared: Set<string>
   // Saved records of rooms not followed yet.
   _state: Map<string, unknown[]>
 
-  // `author`: the Nostr secret key your records are signed with.
-  constructor(author: Uint8Array, opts: { now?: () => number; state?: RoomsState } = {}) {
+  // `author`: the Nostr secret key your records are signed with. `shared`:
+  // the shared slots a room has.
+  constructor(
+    author: Uint8Array,
+    opts: { shared?: string[]; now?: () => number; state?: RoomsState } = {}
+  ) {
     super()
 
     this.now = opts.now ?? Date.now
     this.publicKey = pure.getPublicKey(author)
 
     this._author = author
+    this._shared = new Set(opts.shared)
     this._rooms = new Map()
     this._byKey = new Map()
     this._state = new Map(Object.entries(opts.state ?? {}))
@@ -183,8 +191,8 @@ export default class Rooms extends EventEmitter {
   }
 
   // An event from a path, `from` whichever it was. True if it's what we hold
-  // now, new or not; false if it's older; null if it isn't a record of ours,
-  // or breaks a rule.
+  // now, new or not; false if it's one we don't keep (older, dated too far
+  // ahead, no room for it); null if it isn't a record of a room of ours.
   take(event: unknown, from: unknown = null): boolean | null {
     if (!isRecord(event)) return null
     const room = this._byKey.get(event.pubkey)
@@ -192,11 +200,26 @@ export default class Rooms extends EventEmitter {
     const before = room.records.get(event.tags[0][1])
     if (before?.event.id === event.id) return true
     if (before !== undefined && !newer(event, before.event)) return false
-    if (event.created_at > this._seconds() + AHEAD) return null
     const held = open(room, event)
-    if (held === null || !this._fits(room, held, before)) return null
+    if (held === null) return null
+    if (event.created_at > this._latest(before !== undefined)) return false
+    if (held.shared && !this._shared.has(held.slot)) return false
+    room.records.set(event.tags[0][1], held)
+    this._trim(room)
+    if (room.records.get(event.tags[0][1]) !== held) return false
     this._keep(room, held, from)
     return true
+  }
+
+  // Whether to ask for a record someone holds, by its name, date and id.
+  wants(id: string, name: string, at: number, eventId: string): boolean {
+    const room = this._rooms.get(id)!
+    const before = room.records.get(name)
+    if (at > this._latest(before !== undefined)) return false
+    if (before !== undefined) return newer({ created_at: at, id: eventId }, before.event)
+    if (room.records.size < RECORDS) return true
+    const oldest = this._oldest([...room.records.values()])
+    return oldest !== null && newer({ created_at: at, id: eventId }, oldest.event)
   }
 
   // Yours, dated again: something later that isn't a record sits in its
@@ -211,6 +234,11 @@ export default class Rooms extends EventEmitter {
 
   _seconds(): number {
     return Math.floor(this.now() / 1000)
+  }
+
+  // The latest date taken now, in seconds.
+  _latest(replacing: boolean): number {
+    return this._seconds() + AHEAD + (replacing ? GRACE : 0)
   }
 
   _put(room: Room, name: string, data: Uint8Array, atLeast: number): void {
@@ -258,21 +286,39 @@ export default class Rooms extends EventEmitter {
     if (!isRecord(event) || event.pubkey !== room.publicKey) return
     const held = open(room, event)
     if (held === null) return
-    if (event.created_at <= this._seconds() + AHEAD) {
+    if (held.shared && !this._shared.has(held.slot)) return
+    if (event.created_at <= this._latest(true)) {
       room.records.set(event.tags[0][1], held)
     } else if (held.author === this.publicKey) {
       this._put(room, nameOf(held), held.data, 0)
     }
   }
 
-  _fits(room: Room, held: Held, before: Held | undefined): boolean {
-    if (before !== undefined) return true
-    if (room.records.size >= RECORDS) return false
-    let count = 0
-    for (const other of room.records.values()) {
-      if (held.shared ? other.shared : !other.shared && other.author === held.author) count++
+  // Down to what's kept: each author's newest, then the room's. Yours and
+  // the shared ones stay.
+  _trim(room: Room): void {
+    const authors = new Map<string, Held[]>()
+    for (const held of room.records.values()) {
+      if (held.shared) continue
+      authors.set(held.author, [...(authors.get(held.author) ?? []), held])
     }
-    return count < EACH
+    for (const theirs of authors.values()) {
+      if (theirs.length > EACH) this._drop(room, this._oldest(theirs))
+    }
+    if (room.records.size > RECORDS) this._drop(room, this._oldest([...room.records.values()]))
+  }
+
+  _drop(room: Room, held: Held | null): void {
+    if (held !== null) room.records.delete(held.event.tags[0][1])
+  }
+
+  _oldest(records: Held[]): Held | null {
+    let oldest: Held | null = null
+    for (const held of records) {
+      if (held.shared || held.author === this.publicKey) continue
+      if (oldest === null || newer(oldest.event, held.event)) oldest = held
+    }
+    return oldest
   }
 }
 

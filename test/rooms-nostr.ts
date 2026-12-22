@@ -22,7 +22,7 @@ async function settle() {
 }
 
 async function member(author: Uint8Array, c: { now: () => number }, relays: FakeRelay[]) {
-  const rooms = new Rooms(author, { now: c.now })
+  const rooms = new Rooms(author, { now: c.now, shared: ['picture'] })
   const paths = new RoomRelays(rooms, { now: c.now })
   for (const relay of relays) paths.attach(relay.url, relay.connect())
   rooms.follow('home', SECRET)
@@ -201,8 +201,7 @@ test('a room joined later is asked for in full; one left no longer is', async (t
   await settle()
   t.ok(ana.rooms.get('club', 'picture', SHARED))
   ana.rooms.unfollow('club')
-  const req = relay.sockets[1].received.filter((f) => f[0] === 'REQ').at(-1) as any[]
-  t.is(req[2].authors.length, 1)
+  t.is(relay.sockets[1]._subs.size, 1)
 })
 
 test('bad frames are ignored, and the socket stays the app’s', async (t) => {
@@ -215,8 +214,35 @@ test('bad frames are ignored, and the socket stays the app’s', async (t) => {
   }
   socket.raw('not json')
   socket.raw('null')
+  socket.raw('["OK","x",false,{"toString":1,"valueOf":1}]')
+  socket.raw(JSON.stringify(['CLOSED', 'x', { toString: 1 }]))
+  socket.raw('["CLOSED",{"toString":1},{"toString":1}]')
   await settle()
   t.ok(ana.paths.live())
   ana.paths.detach(relay.url)
   t.absent(socket.closed)
+})
+
+test('a reason that is not text is no reason', async (t) => {
+  const relay = new FakeRelay()
+  const ana = await member(ANA, clock(NOW), [relay])
+  const sub = (relay.frames('REQ').at(-1) as any[])[1]
+  relay.sockets[0].raw(JSON.stringify(['CLOSED', sub, { toString: 1, valueOf: 1 }]))
+  await settle()
+  t.absent(ana.paths.live())
+})
+
+test('a last time from when the clock was wrong is not trusted', async (t) => {
+  let now = NOW + 30 * DAY
+  const relay = new FakeRelay()
+  const ana = await member(ANA, { now: () => now }, [relay])
+  now = NOW
+  relay.sockets[0].destroy()
+  await settle()
+  const boyan = await member(BOYAN, clock(NOW), [relay])
+  boyan.rooms.put('home', 'picture', cat, SHARED)
+  await settle()
+  ana.paths.attach(relay.url, relay.connect())
+  await settle()
+  t.is(picture(ana.rooms), 'a cat')
 })

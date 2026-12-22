@@ -4,7 +4,7 @@ import b4a from 'b4a'
 import c from 'compact-encoding'
 import Protomux from 'protomux'
 import NoiseSecretStream from '@hyperswarm/secret-stream'
-import Rooms, { label } from '../lib/rooms.ts'
+import Rooms, { EACH, RECORD, label } from '../lib/rooms.ts'
 import RoomLinks from '../lib/rooms-link.ts'
 import { clock } from './fake.ts'
 
@@ -31,7 +31,7 @@ async function pair(t: any): Promise<[any, any]> {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50))
 
 function member(author: number, secrets: Record<string, Uint8Array> = { home: SECRET }) {
-  const rooms = new Rooms(b4a.alloc(32, author), { now: clock(NOW).now })
+  const rooms = new Rooms(b4a.alloc(32, author), { now: clock(NOW).now, shared: ['picture'] })
   const links = new RoomLinks(rooms, (id) => secrets[id])
   for (const id of Object.keys(secrets)) rooms.follow(id, secrets[id])
   return { rooms, links, secrets }
@@ -106,7 +106,7 @@ test('sending back the name of a channel proves nothing', async (t) => {
     onclose: () => (closed = true)
   })
   const proof = channel.addMessage({ encoding: c.raw, onmessage: (d: Uint8Array) => proof.send(d) })
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < 3; i++) {
     channel.addMessage({ encoding: c.raw, onmessage: (d: Uint8Array) => got.push(d) })
   }
   channel.open()
@@ -146,7 +146,7 @@ test('rubbish from a member closes the room, not the link', async (t) => {
     id: label(key, 'name ' + hash),
     onclose: () => (closed = true)
   })
-  const [proof, , event] = [0, 1, 2].map(() =>
+  const [proof, , , event] = [0, 1, 2, 3].map(() =>
     channel.addMessage({ encoding: c.raw, onmessage: () => {} })
   )
   channel.open()
@@ -157,4 +157,83 @@ test('rubbish from a member closes the room, not the link', async (t) => {
   t.ok(closed)
   t.absent(a.destroyed)
   t.is(ana.links.linked('home'), 0)
+})
+
+test('a link already closed is nothing, and breaks nothing after', async (t) => {
+  const ana = member(3)
+  const [a] = await pair(t)
+  a.destroy()
+  await settle()
+  t.execution(() => ana.links.add(a))
+  ana.secrets.club = OTHER
+  t.execution(() => ana.rooms.follow('club', OTHER))
+})
+
+test('asked again and again, a record goes once', async (t) => {
+  const ana = member(3)
+  ana.rooms.put('home', 'profile', b4a.alloc(RECORD, 1))
+  const [a, b] = await pair(t)
+  const key = label(SECRET, 'anypath room link')
+  const hash = b4a.toString(b.handshakeHash, 'hex')
+  const channel = Protomux.from(b).createChannel({
+    protocol: 'anypath/rooms/1',
+    id: label(key, 'name ' + hash)
+  })
+  let got = 0
+  let asks = 0
+  const add = (fn: (d: Uint8Array) => void = () => {}) =>
+    channel.addMessage({ encoding: c.raw, onmessage: fn })
+  const proof = add()
+  const have = add((d) => {
+    const [[name]] = JSON.parse(b4a.toString(d))
+    for (; asks < 200; asks++) want.send(b4a.from(JSON.stringify([name])))
+  })
+  const want = add()
+  add(() => got++)
+  channel.open()
+  ana.links.add(a)
+  proof.send(label(key, 'b ' + hash))
+  for (let i = 0; i < 200; i++) have.send(b4a.from('[]'))
+  await settle()
+  t.is(asks, 200)
+  t.is(got, 1)
+})
+
+test('more than fits the link at once still all arrives', async (t) => {
+  const ana = member(3)
+  const boyan = member(4)
+  for (let i = 0; i < EACH; i++) ana.rooms.put('home', 'slot ' + i, b4a.alloc(RECORD, i))
+  const [a, b] = await pair(t)
+  ana.links.add(a)
+  boyan.links.add(b)
+  await settle()
+  await settle()
+  t.is(boyan.rooms.records('home').length, EACH)
+})
+
+test('records one side has no room for do not end the link', async (t) => {
+  const ana = member(3)
+  const boyan = member(4)
+  for (const to of [ana, boyan]) {
+    for (const author of [8, 9]) {
+      const eve = member(author)
+      const which = to === ana ? 'a' : 'b'
+      for (let i = 0; i < EACH; i++) eve.rooms.put('home', which + i, b4a.from('x'))
+      for (const event of eve.rooms.events('home')) to.rooms.take(event)
+    }
+  }
+  const [a, b] = await pair(t)
+  ana.links.add(a)
+  boyan.links.add(b)
+  await settle()
+  boyan.rooms.put('home', 'picture', cat, SHARED)
+  await settle()
+  t.is(ana.links.linked('home'), 1)
+  t.is(picture(ana.rooms), 'a cat')
+  const ids = (m: typeof ana) =>
+    m.rooms
+      .events('home')
+      .map((e) => e.id)
+      .sort()
+  t.alike(ids(ana), ids(boyan))
 })

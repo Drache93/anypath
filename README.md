@@ -82,11 +82,12 @@ import Rooms from 'anypath/rooms'
 import RoomRelays from 'anypath/rooms/nostr'
 import RoomLinks from 'anypath/rooms/link'
 
-// author: your Nostr secret key. state: what toJSON() gave last run.
-const rooms = new Rooms(author, { state })
+// author: your Nostr secret key. shared: slots anyone in a room may replace.
+// state: what toJSON() gave last run.
+const rooms = new Rooms(author, { shared: ['picture'], state })
 rooms.on('record', (id, { slot, data, author, shared, at }) => {})
 rooms.follow('home', secret) // 32 bytes everyone in the room has
-rooms.put('home', 'picture', data, { shared: true }) // anyone may replace it
+rooms.put('home', 'picture', data, { shared: true }) // for everyone
 rooms.put('home', 'profile', data) // only you may
 
 const relays = new RoomRelays(rooms)
@@ -98,7 +99,7 @@ swarm.on('connection', (conn) => links.add(conn))
 swarm.join(rooms.topic(secret))
 ```
 
-Either path is enough. Relays hold records for people who are never online together; links need no relay. Records travel as they were signed, so everyone settles on the same newest one whichever way it came. Without the secret a record is one unknown key with sealed data, and a link shows only that some room is there. Each record is signed by its author, and nobody else in the room can change it, replay an old one or pass it off as from another room. Anyone who ever had the secret can read what's shared under it.
+Either path is enough. Relays hold records for people who are never online together; links need no relay. Records travel as they were signed, so everyone settles on the same newest one whichever way it came. Without the secret a record is one unknown key with sealed data, and a link shows only that some room is there. Each record is signed by its author, and nobody else in the room can change it, replay an old one or pass it off as from another room. Anyone who ever had the secret can read what's shared under it, and can push a record off a relay with junk dated later; its author's device puts it back, and links still carry it.
 
 ## Usage
 

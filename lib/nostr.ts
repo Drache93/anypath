@@ -289,8 +289,9 @@ export default class NostrCarrier extends EventEmitter {
     if (!Array.isArray(frame)) return
 
     const [type, a, b, c] = frame
+    const reason = typeof c === 'string' ? c : ''
     if (type === 'AUTH' && typeof a === 'string') this._auth(relay, a)
-    else if (type === 'OK' && typeof a === 'string') this._ok(relay, a, b === true, String(c ?? ''))
+    else if (type === 'OK' && typeof a === 'string') this._ok(relay, a, b === true, reason)
     else if (type === 'EOSE' && a === this._subId) this._served(relay)
     else if (type === 'CLOSED' && a === this._subId) relay.subscribed = false
     else if (type === 'EVENT' && a === this._subId) this._event(b)

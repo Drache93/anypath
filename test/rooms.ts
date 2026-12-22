@@ -18,7 +18,7 @@ const text = (data?: Uint8Array | null) => (data ? b4a.toString(data) : null)
 const copy = (value: unknown) => JSON.parse(JSON.stringify(value))
 
 function member(author: Uint8Array, c = clock(NOW), state?: any): Rooms {
-  const rooms = new Rooms(author, { now: c.now, state })
+  const rooms = new Rooms(author, { now: c.now, state, shared: ['picture'] })
   rooms.follow('home', SECRET)
   return rooms
 }
@@ -158,7 +158,7 @@ test('kept between runs, followed yet or not', (t) => {
   ana.put('home', 'picture', b4a.from('a cat'), { shared: true })
   const saved = copy(ana)
 
-  const again = new Rooms(ANA, { now: () => NOW, state: copy(saved) })
+  const again = new Rooms(ANA, { now: () => NOW, state: copy(saved), shared: ['picture'] })
   t.alike(copy(again), saved, 'saved again before it was followed')
   again.follow('home', SECRET)
   t.is(text(again.get('home', 'picture', { shared: true })?.data), 'a cat')
@@ -198,7 +198,7 @@ test('dated far ahead: refused from others, signed again if yours', (t) => {
   const ana = member(ANA, ahead)
   ana.put('home', 'profile', b4a.from('ana'))
   ana.put('home', 'picture', b4a.from('a cat'), { shared: true })
-  t.alike(pass(ana, member(BOYAN)), [null, null])
+  t.alike(pass(ana, member(BOYAN)), [false, false])
 
   // The clock was put right, and ekho started again.
   const again = member(ANA, clock(NOW), copy(ana))
@@ -206,27 +206,68 @@ test('dated far ahead: refused from others, signed again if yours', (t) => {
   t.is(text(again.get('home', 'profile')?.data), 'ana')
 })
 
-test('no one author can fill a room', (t) => {
-  const ana = member(ANA)
-  const eve = member(BOYAN)
-  for (let i = 0; i < EACH + 4; i++) eve.put('home', 'slot ' + i, b4a.from('x'))
-  t.is(pass(eve, ana).filter((r) => r === true).length, EACH)
-  t.execution(() => ana.put('home', 'profile', b4a.from('ana')))
+test('no one author can fill a room: their newest are kept', (t) => {
+  const c = clock(NOW)
+  const ana = member(ANA, c)
+  const eve = member(BOYAN, c)
+  for (let i = 0; i < EACH + 4; i++) {
+    c.tick(1000)
+    eve.put('home', 'slot ' + i, b4a.from('x'))
+  }
+  pass(eve, ana)
+  const slots = ana.records('home').map((r) => r.slot)
+  t.is(slots.length, EACH)
+  t.absent(slots.includes('slot 3'))
+  t.ok(slots.includes('slot 4'))
 })
 
-test('a room holds only so many, and yours always fit', (t) => {
+test('only shared slots the app names are taken', (t) => {
+  const eve = new Rooms(BOYAN, { now: () => NOW, shared: ['junk'] })
+  eve.follow('home', SECRET)
+  eve.put('home', 'junk', b4a.from('x'), { shared: true })
   const ana = member(ANA)
+  t.alike(pass(eve, ana), [false])
+  t.alike(pass(eve, member(ANA, clock(NOW), copy(eve))), [false])
+})
+
+test('in a full room the oldest makes way, never yours or a shared one', (t) => {
+  const c = clock(NOW)
+  const ana = member(ANA, c)
+  ana.put('home', 'profile', b4a.from('ana'))
+  ana.put('home', 'picture', b4a.from('a cat'), { shared: true })
+  const others: Rooms[] = []
   for (let i = 0; i < RECORDS / EACH; i++) {
-    const other = member(b4a.alloc(32, 10 + i))
+    c.tick(1000)
+    const other = member(b4a.alloc(32, 10 + i), c)
     for (let j = 0; j < EACH; j++) other.put('home', 'slot ' + j, b4a.from('x'))
     pass(other, ana)
+    others.push(other)
   }
   t.is(ana.records('home').length, RECORDS)
-  const late = member(BOYAN)
-  late.put('home', 'profile', b4a.from('x'))
-  t.alike(pass(late, ana), [null])
-  ana.put('home', 'profile', b4a.from('ana'))
-  t.is(ana.records('home').length, RECORDS + 1)
+  c.tick(1000)
+  const late = member(BOYAN, c)
+  late.put('home', 'profile', b4a.from('boyan'))
+  t.alike(pass(late, ana), [true])
+  t.is(ana.records('home').length, RECORDS)
+  t.ok(ana.get('home', 'profile'))
+  t.ok(ana.get('home', 'picture', { shared: true }))
+  const dropped = others[0]
+    .events('home')
+    .filter((e) => !ana.events('home').some((h) => h.id === e.id))
+  t.is(dropped.length, 3)
+  const [d] = dropped
+  t.absent(ana.wants('home', d.tags[0][1], d.created_at, d.id), 'and is not asked for again')
+})
+
+test('one dated at the limit can be replaced at once', (t) => {
+  const ana = member(ANA, clock(NOW + AHEAD * 1000))
+  const c = clock(NOW)
+  const [boyan, vera] = [member(BOYAN, c), member(b4a.alloc(32, 5), c)]
+  ana.put('home', 'picture', b4a.from('a cat'), { shared: true })
+  pass(ana, boyan)
+  pass(ana, vera)
+  boyan.put('home', 'picture', b4a.from('a dog'), { shared: true })
+  t.alike(pass(boyan, vera), [true])
 })
 
 test('the biggest record goes across whole; empty takes one away', (t) => {

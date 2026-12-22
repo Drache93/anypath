@@ -467,3 +467,10 @@ test('data with tags that are not a list, or an empty type, is passed over', asy
   await settle()
   t.is(got.length, 0)
 })
+
+test('a relay answering with a reason that is not text is ignored', async (t) => {
+  const { relay, carrier } = await setup()
+  relay.sockets[0].raw('["OK","x",false,{"toString":1,"valueOf":1}]')
+  await settle()
+  t.ok(carrier.live())
+})

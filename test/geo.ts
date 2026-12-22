@@ -506,3 +506,10 @@ test('a cell counts at most a thousand people and messages', async (t) => {
   t.ok(busy.here <= 1000 && busy.here > 900, 'here capped')
   t.ok(busy.messages <= 1000 && busy.messages > 900, 'messages capped')
 })
+
+test('a relay answering with a reason that is not text is ignored', async (t) => {
+  const { relay, carrier } = await setup()
+  relay.sockets[0].raw('["OK","x",false,{"toString":1,"valueOf":1}]')
+  await settle()
+  t.ok(carrier.live())
+})
