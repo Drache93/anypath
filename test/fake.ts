@@ -221,6 +221,10 @@ export class FakeCore extends EventEmitter {
     return this.blocks.reduce((n, b) => n + b.byteLength, 0)
   }
 
+  get contiguousLength(): number {
+    return this.length
+  }
+
   ready(): Promise<void> {
     return Promise.resolve()
   }
