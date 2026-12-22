@@ -51,6 +51,10 @@ interface Link {
   names: Map<string, { protocol: string; id: Uint8Array }>
 }
 
+// How often the other side may open a room's channel again on one link: each
+// time, everything may be asked for again.
+const OPENS = 8
+
 type Entry = [name: string, at: number, id: string]
 
 // A room's records (./rooms.ts) over direct links, with no relay: each side
@@ -119,8 +123,11 @@ export default class RoomLinks {
       const hash = b4a.toString(conn.handshakeHash, 'hex')
       const name = { protocol: 'anypath/rooms/1', id: label(key, 'name ' + hash) }
       names.set(id, name)
+      let opens = 0
       const open = () => {
-        if (!channels.has(id)) this._open(conn, channels, id, key, name)
+        if (channels.has(id)) return
+        if (++opens > OPENS) mux.unpair(name)
+        else this._open(conn, channels, id, key, name)
       }
       mux.pair(name, open)
       open()
@@ -197,7 +204,8 @@ export default class RoomLinks {
     const names: string[] = []
     for (const [name, at, id] of list) {
       if (!this.rooms.wants(link.id, name, at, id) || link.asked.get(name) === id) continue
-      if (!link.asked.has(name) && link.asked.size >= MOST) break
+      // Asked longest ago, and it never came.
+      if (link.asked.size >= MOST) link.asked.delete(link.asked.keys().next().value!)
       link.asked.set(name, id)
       names.push(name)
     }
@@ -208,7 +216,8 @@ export default class RoomLinks {
     if (!isList(names)) return bad(link)
     const held = new Set(this.rooms.events(link.id).map((e) => e.tags[0][1]))
     for (const name of names) if (held.has(name as string)) link.queue.add(name as string)
-    this._send(link)
+    // Not now: while a message is read, the mux says there's always room.
+    queueMicrotask(() => this._send(link))
   }
 
   _send(link: Channel): void {
@@ -224,10 +233,13 @@ export default class RoomLinks {
     }
   }
 
-  // Only what was asked for. One of theirs we don't keep after all is fine.
+  // Only what was asked for is looked at. One of theirs we don't keep after
+  // all is fine.
   _onevent(link: Channel, event: unknown): void {
-    if (!isRecord(event) || !link.asked.has(event.tags[0][1])) return bad(link)
-    if (this.rooms.keys().get(event.pubkey) !== link.id) return bad(link)
+    if (!isRecord(event) || this.rooms.keys().get(event.pubkey) !== link.id) return bad(link)
+    const asked = link.asked.get(event.tags[0][1])
+    if (asked === undefined) return
+    if (asked === event.id) link.asked.delete(event.tags[0][1])
     if (this.rooms.take(event, link) === null) bad(link)
   }
 }

@@ -167,10 +167,12 @@ export default class Rooms extends EventEmitter {
   }
 
   // Put a record in a slot of yours, or a shared one, replacing what's there.
-  // Empty data takes it away: a record saying so stays, for the others.
+  // Past `EACH` slots of yours, the oldest goes. Empty data takes one away:
+  // a record saying so stays, for the others.
   put(id: string, slot: string, data: Uint8Array, opts: { shared?: boolean } = {}): void {
     if (data.byteLength > RECORD) throw new Error('Record too big: ' + data.byteLength)
     if (b4a.byteLength(slot) > SLOT) throw new Error('Slot name too long: ' + slot)
+    if (opts.shared && !this._shared.has(slot)) throw new Error('Not a shared slot: ' + slot)
     const name = opts.shared ? shared(slot) : owned(this.publicKey, slot)
     this._put(this._rooms.get(id)!, name, data, 0)
   }
@@ -275,6 +277,7 @@ export default class Rooms extends EventEmitter {
 
   _keep(room: Room, held: Held, from: unknown): void {
     room.records.set(held.event.tags[0][1], held)
+    this._trim(room)
     this.emit('event', room.id, held.event, from)
     this.emit('record', room.id, record(held))
     this.emit('change')
@@ -294,8 +297,8 @@ export default class Rooms extends EventEmitter {
     }
   }
 
-  // Down to what's kept: each author's newest, then the room's. Yours and
-  // the shared ones stay.
+  // Down to what's kept: each author's newest, then the room's, where yours
+  // and the shared ones stay.
   _trim(room: Room): void {
     const authors = new Map<string, Held[]>()
     for (const held of room.records.values()) {
@@ -303,7 +306,7 @@ export default class Rooms extends EventEmitter {
       authors.set(held.author, [...(authors.get(held.author) ?? []), held])
     }
     for (const theirs of authors.values()) {
-      if (theirs.length > EACH) this._drop(room, this._oldest(theirs))
+      if (theirs.length > EACH) this._drop(room, oldest(theirs))
     }
     if (room.records.size > RECORDS) this._drop(room, this._oldest([...room.records.values()]))
   }
@@ -313,13 +316,14 @@ export default class Rooms extends EventEmitter {
   }
 
   _oldest(records: Held[]): Held | null {
-    let oldest: Held | null = null
-    for (const held of records) {
-      if (held.shared || held.author === this.publicKey) continue
-      if (oldest === null || newer(oldest.event, held.event)) oldest = held
-    }
-    return oldest
+    return oldest(records.filter((r) => !r.shared && r.author !== this.publicKey))
   }
+}
+
+function oldest(records: Held[]): Held | null {
+  let found: Held | null = null
+  for (const held of records) if (found === null || newer(found.event, held.event)) found = held
+  return found
 }
 
 // A key for one use, from a room's secret.

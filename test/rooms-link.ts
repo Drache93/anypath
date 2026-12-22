@@ -237,3 +237,60 @@ test('records one side has no room for do not end the link', async (t) => {
       .sort()
   t.alike(ids(ana), ids(boyan))
 })
+
+test('records that never come do not stop the rest being asked for', async (t) => {
+  const ana = member(3)
+  const [a, b] = await pair(t)
+  const key = label(SECRET, 'anypath room link')
+  const hash = b4a.toString(b.handshakeHash, 'hex')
+  const channel = Protomux.from(b).createChannel({
+    protocol: 'anypath/rooms/1',
+    id: label(key, 'name ' + hash)
+  })
+  const boyan = member(4)
+  boyan.rooms.put('home', 'picture', cat, SHARED)
+  const [event] = boyan.rooms.events('home')
+  const add = (fn: (d: Uint8Array) => void = () => {}) =>
+    channel.addMessage({ encoding: c.raw, onmessage: fn })
+  const proof = add()
+  const have = add()
+  add((d) => {
+    if (!b4a.toString(d).includes(event.tags[0][1])) return
+    events.send(b4a.from(JSON.stringify(event)))
+  })
+  const events = add()
+  channel.open()
+  ana.links.add(a)
+  proof.send(label(key, 'b ' + hash))
+  for (let i = 0; i < 3; i++) {
+    const list = Array.from({ length: 300 }, (_, j) => ['n' + i + '-' + j, NOW / 1000, 'x'])
+    have.send(b4a.from(JSON.stringify(list)))
+  }
+  have.send(b4a.from(JSON.stringify([[event.tags[0][1], event.created_at, event.id]])))
+  await settle()
+  t.is(picture(ana.rooms), 'a cat')
+})
+
+test('a channel opened again and again is turned down in the end', async (t) => {
+  const ana = member(3)
+  ana.rooms.put('home', 'picture', cat, SHARED)
+  const [a, b] = await pair(t)
+  const key = label(SECRET, 'anypath room link')
+  const hash = b4a.toString(b.handshakeHash, 'hex')
+  let opened = 0
+  ana.links.add(a)
+  await settle()
+  for (let i = 0; i < 20; i++) {
+    const channel = Protomux.from(b).createChannel({
+      protocol: 'anypath/rooms/1',
+      id: label(key, 'name ' + hash),
+      onopen: () => opened++
+    })
+    for (let j = 0; j < 4; j++) channel.addMessage({ encoding: c.raw, onmessage: () => {} })
+    channel.open()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    channel.close()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  t.ok(opened > 0 && opened < 10)
+})

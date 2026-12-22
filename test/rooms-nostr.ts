@@ -246,3 +246,38 @@ test('a last time from when the clock was wrong is not trusted', async (t) => {
   await settle()
   t.is(picture(ana.rooms), 'a cat')
 })
+
+test('a room one relay says nothing about does not hold up the others', async (t) => {
+  const c = clock(NOW)
+  const relay = new FakeRelay()
+  const ana = await member(ANA, c, [relay])
+  ana.rooms.put('home', 'picture', cat, SHARED)
+  await settle()
+  relay.events = []
+  const socket = relay.sockets[0]
+  const onmessage = socket._onmessage
+  const club = derive(OTHER, 'anypath room key').publicKey
+  socket._onmessage = function (msg: any[]) {
+    if (msg[0] === 'REQ' && msg[2].authors[0] === club) return
+    onmessage.call(this, msg)
+  }
+  ana.rooms.follow('club', OTHER)
+  await settle()
+  t.is(relay.events.length, 0)
+  c.tick(60_000)
+  ana.paths.check()
+  await settle()
+  t.is(relay.events.length, 1)
+})
+
+test('what a relay makes up changes nothing', async (t) => {
+  const relay = new FakeRelay()
+  const ana = await member(ANA, clock(NOW), [relay])
+  const sub = (relay.frames('REQ').at(-1) as any[])[1]
+  ana.rooms.put('home', 'picture', cat, SHARED)
+  const [ours] = ana.rooms.events('home')
+  relay.sockets[0].raw(JSON.stringify(['EVENT', sub, { ...ours, id: 'made up' }]))
+  await settle()
+  t.is(picture(ana.rooms), 'a cat')
+  t.alike(relay.events, [ours])
+})

@@ -206,15 +206,16 @@ test('dated far ahead: refused from others, signed again if yours', (t) => {
   t.is(text(again.get('home', 'profile')?.data), 'ana')
 })
 
-test('no one author can fill a room: their newest are kept', (t) => {
+test('no one author can fill a room: their newest are kept, theirs too', (t) => {
   const c = clock(NOW)
   const ana = member(ANA, c)
   const eve = member(BOYAN, c)
   for (let i = 0; i < EACH + 4; i++) {
     c.tick(1000)
     eve.put('home', 'slot ' + i, b4a.from('x'))
+    pass(eve, ana)
   }
-  pass(eve, ana)
+  t.is(eve.records('home').length, EACH)
   const slots = ana.records('home').map((r) => r.slot)
   t.is(slots.length, EACH)
   t.absent(slots.includes('slot 3'))
@@ -226,6 +227,7 @@ test('only shared slots the app names are taken', (t) => {
   eve.follow('home', SECRET)
   eve.put('home', 'junk', b4a.from('x'), { shared: true })
   const ana = member(ANA)
+  t.exception(() => ana.put('home', 'junk', b4a.from('x'), { shared: true }))
   t.alike(pass(eve, ana), [false])
   t.alike(pass(eve, member(ANA, clock(NOW), copy(eve))), [false])
 })

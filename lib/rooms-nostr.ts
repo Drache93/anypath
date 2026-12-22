@@ -12,7 +12,7 @@ export type { Socket }
 
 const MAX_FRAME = 65536
 const DAY = 24 * 60 * 60
-// How long a relay has to answer an event before the next goes, in seconds.
+// How long a relay has to answer before we go on without it, in seconds.
 const ANSWER = 30
 // A relay saying one of these won't take the event however often it's asked.
 const FINAL = ['invalid:', 'blocked:', 'pow:', 'restricted:', 'replaced:']
@@ -29,6 +29,7 @@ interface Known {
 interface Sub {
   key: string
   state: 'asked' | 'served' | 'closed'
+  at: number
 }
 
 interface Relay {
@@ -153,10 +154,15 @@ export default class RoomRelays extends EventEmitter {
         continue
       }
       if (!relay.unauthed) {
-        for (const [id, sub] of relay.subs) {
-          if (sub.state !== 'closed') continue
-          relay.subs.delete(id)
-          this._request(relay, sub.key)
+        for (const [id, sub] of [...relay.subs]) {
+          if (sub.state === 'closed') {
+            relay.subs.delete(id)
+            this._request(relay, sub.key)
+          } else if (sub.state === 'asked' && now - sub.at >= ANSWER) {
+            // It never answered: the other rooms don't wait for it.
+            relay.socket.write(JSON.stringify(['CLOSE', id]))
+            this._answered(relay, id, 'closed')
+          }
         }
       }
       relay.paused = false
@@ -208,7 +214,7 @@ export default class RoomRelays extends EventEmitter {
     const id = 'rooms-' + ++this._subs
     const filter: Record<string, unknown> = { kinds: [KIND], authors: [key] }
     if (relay.since !== null) filter.since = relay.since
-    relay.subs.set(id, { key, state: 'asked' })
+    relay.subs.set(id, { key, state: 'asked', at: this._seconds() })
     relay.socket.write(JSON.stringify(['REQ', id, filter]))
   }
 
@@ -335,9 +341,13 @@ export default class RoomRelays extends EventEmitter {
 
   _event(relay: Relay, event: unknown): void {
     if (!isRecord(event)) return
-    // Noted first: taking it gives it to every relay without it.
-    this._known.get(relay.url)!.has.set(keyOf(event), event.id)
-    if (this.rooms.take(event, relay) === null) this._displaced(event)
+    // Noted first, as taking it gives it to every relay without it, and
+    // only what we hold stays noted.
+    const { has } = this._known.get(relay.url)!
+    has.set(keyOf(event), event.id)
+    const taken = this.rooms.take(event, relay)
+    if (taken !== true) has.delete(keyOf(event))
+    if (taken === null) this._displaced(event)
   }
 
   // Not a record, yet dated later than one of ours in the same place: the
