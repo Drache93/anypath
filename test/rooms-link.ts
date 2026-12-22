@@ -60,6 +60,30 @@ test('with no relay, both sides end up with the same records', async (t) => {
   t.is(picture(ana.rooms), 'a dog', 'and a change goes at once')
 })
 
+test('a record in a slot we do not take comes once, not on every link', async (t) => {
+  const now = clock(NOW).now
+  const rooms = new Rooms(b4a.alloc(32, 3), { now, shared: ['picture'], own: ['card'] })
+  const links = new RoomLinks(rooms, () => SECRET)
+  rooms.follow('home', SECRET)
+  const boyan = member(4)
+  boyan.rooms.put('home', 'junk', b4a.alloc(RECORD))
+  boyan.rooms.put('home', 'card', b4a.from('boyan'))
+
+  const received = async () => {
+    const [a, b] = await pair(t)
+    links.add(a)
+    boyan.links.add(b)
+    await settle()
+    return a.rawStream.bytesRead ?? a.rawBytesRead
+  }
+  t.ok((await received()) > RECORD)
+  t.alike(
+    rooms.records('home').map((r) => r.slot),
+    ['card']
+  )
+  t.ok((await received()) < RECORD)
+})
+
 test('passed on through someone in the middle', async (t) => {
   const [ana, boyan, vera] = [member(3), member(4), member(5)]
   const [a, b1] = await pair(t)

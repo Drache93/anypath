@@ -83,8 +83,9 @@ import RoomRelays from 'anypath/rooms/nostr'
 import RoomLinks from 'anypath/rooms/link'
 
 // author: your Nostr secret key. shared: slots anyone in a room may replace.
+// own: the slots each person may have of their own; any, if not given.
 // state: what toJSON() gave last run.
-const rooms = new Rooms(author, { shared: ['picture'], state })
+const rooms = new Rooms(author, { shared: ['picture'], own: ['profile'], state })
 rooms.on('record', (id, { slot, data, author, shared, at }) => {})
 rooms.follow('home', secret) // 32 bytes everyone in the room has
 rooms.put('home', 'picture', data, { shared: true }) // for everyone

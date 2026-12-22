@@ -47,6 +47,9 @@ interface Room {
   names: Uint8Array
   // By `d` tag.
   records: Map<string, Held>
+  // Ids of events in slots we don't take, the latest `RECORDS` of them, so
+  // each link doesn't bring them again.
+  refused: Set<string>
 }
 
 // What's kept between runs: each room's records, as signed.
@@ -57,7 +60,9 @@ export interface RoomsState {
 // Small sealed records shared by everyone who holds a room's secret. A record
 // has a slot, a name the app picks, and the newest in a slot replaces the one
 // before. Each author has slots of their own, which nobody else can write;
-// a shared slot is everyone's, and only those the app names are taken.
+// a shared slot is everyone's. Only the shared slots the app names are taken,
+// and of people's own ones too if it names those. That keeps out what no one
+// reads, not someone with the secret who signs with many keys.
 //
 // A record is an event signed by its author, sealed inside one signed by a
 // key from the room's secret. Both carry the same date, and the inner one
@@ -82,14 +87,17 @@ export default class Rooms extends EventEmitter {
   _rooms: Map<string, Room>
   _byKey: Map<string, Room>
   _shared: Set<string>
+  // Null for any.
+  _own: Set<string> | null
   // Saved records of rooms not followed yet.
   _state: Map<string, unknown[]>
 
   // `author`: the Nostr secret key your records are signed with. `shared`:
-  // the shared slots a room has.
+  // the shared slots a room has. `own`: the slots each author may have of
+  // their own; any, if not given.
   constructor(
     author: Uint8Array,
-    opts: { shared?: string[]; now?: () => number; state?: RoomsState } = {}
+    opts: { shared?: string[]; own?: string[]; now?: () => number; state?: RoomsState } = {}
   ) {
     super()
 
@@ -98,6 +106,7 @@ export default class Rooms extends EventEmitter {
 
     this._author = author
     this._shared = new Set(opts.shared)
+    this._own = opts.own === undefined ? null : new Set(opts.own)
     this._rooms = new Map()
     this._byKey = new Map()
     this._state = new Map(Object.entries(opts.state ?? {}))
@@ -127,7 +136,8 @@ export default class Rooms extends EventEmitter {
       publicKey: key.publicKey,
       seal: label(secret, 'anypath room seal'),
       names: label(secret, 'anypath room names'),
-      records: new Map()
+      records: new Map(),
+      refused: new Set()
     }
     this._rooms.set(id, room)
     this._byKey.set(room.publicKey, room)
@@ -172,7 +182,8 @@ export default class Rooms extends EventEmitter {
   put(id: string, slot: string, data: Uint8Array, opts: { shared?: boolean } = {}): void {
     if (data.byteLength > RECORD) throw new Error('Record too big: ' + data.byteLength)
     if (b4a.byteLength(slot) > SLOT) throw new Error('Slot name too long: ' + slot)
-    if (opts.shared && !this._shared.has(slot)) throw new Error('Not a shared slot: ' + slot)
+    const place = { slot, shared: opts.shared === true }
+    if (!this._takes(place)) throw new Error('Not a slot of this room: ' + slot)
     const name = opts.shared ? shared(slot) : owned(this.publicKey, slot)
     this._put(this._rooms.get(id)!, name, data, 0)
   }
@@ -194,7 +205,7 @@ export default class Rooms extends EventEmitter {
 
   // An event from a path, `from` whichever it was. True if it's what we hold
   // now, new or not; false if it's one we don't keep (older, dated too far
-  // ahead, no room for it); null if it isn't a record of a room of ours.
+  // ahead, in a slot the app doesn't name, no room for it); null if it isn't a record of a room of ours.
   take(event: unknown, from: unknown = null): boolean | null {
     if (!isRecord(event)) return null
     const room = this._byKey.get(event.pubkey)
@@ -205,7 +216,11 @@ export default class Rooms extends EventEmitter {
     const held = open(room, event)
     if (held === null) return null
     if (event.created_at > this._latest(before !== undefined)) return false
-    if (held.shared && !this._shared.has(held.slot)) return false
+    if (!this._takes(held)) {
+      room.refused.add(event.id)
+      if (room.refused.size > RECORDS) room.refused.delete(room.refused.values().next().value!)
+      return false
+    }
     room.records.set(event.tags[0][1], held)
     this._trim(room)
     if (room.records.get(event.tags[0][1]) !== held) return false
@@ -216,6 +231,7 @@ export default class Rooms extends EventEmitter {
   // Whether to ask for a record someone holds, by its name, date and id.
   wants(id: string, name: string, at: number, eventId: string): boolean {
     const room = this._rooms.get(id)!
+    if (room.refused.has(eventId)) return false
     const before = room.records.get(name)
     if (at > this._latest(before !== undefined)) return false
     if (before !== undefined) return newer({ created_at: at, id: eventId }, before.event)
@@ -232,6 +248,10 @@ export default class Rooms extends EventEmitter {
     if (held === undefined || held.author !== this.publicKey) return
     if (after >= this._seconds() + AHEAD) return
     this._put(room!, nameOf(held), held.data, after + 1)
+  }
+
+  _takes({ slot, shared }: { slot: string; shared: boolean }): boolean {
+    return shared ? this._shared.has(slot) : this._own === null || this._own.has(slot)
   }
 
   _seconds(): number {
@@ -289,7 +309,7 @@ export default class Rooms extends EventEmitter {
     if (!isRecord(event) || event.pubkey !== room.publicKey) return
     const held = open(room, event)
     if (held === null) return
-    if (held.shared && !this._shared.has(held.slot)) return
+    if (!this._takes(held)) return
     if (event.created_at <= this._latest(true)) {
       room.records.set(event.tags[0][1], held)
     } else if (held.author === this.publicKey) {
