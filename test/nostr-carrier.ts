@@ -416,6 +416,44 @@ test('data goes out as its own sealed kind, which chat clients pass over', async
   t.is(rumor.content, '{"seq":1}')
 })
 
+test('data says it is data outside its seal; a message says nothing', async (t) => {
+  const { relay, carrier } = await setup()
+  const ivan = keys()
+  carrier.send(peer({ nostr: [ivan.pub] }), { text: 'hi' })
+  carrier.send(peer({ nostr: [ivan.pub] }), {
+    text: '',
+    data: { type: 'ekho/keys', body: '{"seq":1}' }
+  })
+  await settle()
+  const [message, data] = relay.events.filter((e) => e.kind === 1059)
+  t.alike(message.tags, [['p', ivan.pub]])
+  t.alike(data.tags, [
+    ['p', ivan.pub],
+    ['k', '30078']
+  ])
+  t.ok(pure.verifyEvent(data), 'signed by its one-off key')
+  t.ok(data.created_at <= Math.round(Date.now() / 1000), 'never in the future')
+})
+
+test('data from a carrier that marks it still comes in to one that reads the old way', async (t) => {
+  const { relay, carrier, me } = await setup()
+  const other = new NostrCarrier(keys().secret)
+  const second = new FakeRelay()
+  other.attach(second.url, second.connect())
+  await settle()
+  other.send(peer({ nostr: [me.pub] }), {
+    text: '',
+    data: { type: 'ekho/keys', body: '{"seq":2}' }
+  })
+  await settle()
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+  relay.inject(second.events.find((e) => e.kind === 1059)!)
+  await settle()
+  t.alike(got[0].data, { type: 'ekho/keys', body: '{"seq":2}' })
+  t.ok(nip59.unwrapEvent(second.events[0], me.secret), 'any NIP-59 reader opens it')
+})
+
 test('data to us comes in, proven by its sender key', async (t) => {
   const { relay, carrier, me } = await setup()
   const ana = keys()

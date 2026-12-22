@@ -4,6 +4,7 @@ import b4a from 'b4a'
 import * as pure from 'nostr-tools/pure'
 import * as nip17 from 'nostr-tools/nip17'
 import * as nip42 from 'nostr-tools/nip42'
+import * as nip44 from 'nostr-tools/nip44'
 import * as nip59 from 'nostr-tools/nip59'
 import type { Event } from 'nostr-tools/pure'
 import type { Caps, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
@@ -238,7 +239,7 @@ export default class NostrCarrier extends EventEmitter {
     const wrap =
       data === null
         ? nip17.wrapEvent(this._secret, { publicKey: sent.address }, text)
-        : nip59.wrapEvent(
+        : wrapData(
             { kind: DATA, content: data.body, tags: [['d', data.type]] },
             this._secret,
             sent.address
@@ -404,6 +405,34 @@ export default class NostrCarrier extends EventEmitter {
     relay.waiting.clear()
     this.emit('update')
   }
+}
+
+// A gift wrap (NIP-59) as nostr-tools makes one, with the kind of what's
+// sealed inside on the outside (`k`, as NIP-18 and NIP-25 use it): a
+// recipient's notifier that holds no key, watching for messages while the
+// app is closed, passes data over instead of saying a message came. Relays
+// see that a wrap is data, not who sent it or what it holds. Readers that
+// don't look at it read it as before.
+function wrapData(
+  event: { kind: number; content: string; tags: string[][] },
+  secret: Uint8Array,
+  to: string
+): Event {
+  const seal = nip59.createSeal(nip59.createRumor(event, secret), secret, to)
+  const once = pure.generateSecretKey()
+  return pure.finalizeEvent(
+    {
+      kind: 1059,
+      content: nip44.encrypt(JSON.stringify(seal), nip44.getConversationKey(once, to)),
+      // Up to two days back, as NIP-59 asks, so the time says nothing.
+      created_at: Math.round(Date.now() / 1000 - Math.random() * 2 * 86_400),
+      tags: [
+        ['p', to],
+        ['k', String(event.kind)]
+      ]
+    },
+    once
+  )
 }
 
 function isWrap(event: any, to: string): event is Event {
