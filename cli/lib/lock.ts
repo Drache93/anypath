@@ -1,8 +1,8 @@
 import fs from 'bare-fs'
-import b4a from 'b4a'
 import fsext from 'fs-native-extensions'
+import write from './write.ts'
 
-// A lock file with a note in it that others can read. The system lets go of
+// A lock file, and a note beside it that others can read. The system lets go of
 // the lock when its holder stops, however it stops.
 export default class Lock {
   file: string
@@ -40,25 +40,22 @@ export default class Lock {
     return false
   }
 
-  // For the holder to say what it's doing.
+  // For the holder to say what it's doing. In a file of its own, replaced
+  // whole, so nobody reads half of it.
   write(note: unknown): void {
-    const text = b4a.from(JSON.stringify(note))
-    fs.ftruncateSync(this._fd, 0)
-    fs.writeSync(this._fd, text, 0, text.byteLength, 0)
+    write(this.file + '.json', JSON.stringify(note))
   }
 
-  // What the holder, or the last one, said. Null if nothing, or halfway
-  // through saying it.
+  // What the holder, or the last one, said. Null if nothing.
   read(): any {
     try {
-      return JSON.parse(fs.readFileSync(this.file, 'utf8') as string)
+      return JSON.parse(fs.readFileSync(this.file + '.json', 'utf8') as string)
     } catch {
       return null
     }
   }
 
   _open(): void {
-    // Not `w`, which would wipe the holder's note.
-    this._fd = fs.openSync(this.file, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o600)
+    this._fd = fs.openSync(this.file, 'a', 0o600)
   }
 }

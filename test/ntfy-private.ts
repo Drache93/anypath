@@ -1,7 +1,6 @@
 import test from 'brittle'
-import '#nostr-globals'
 import b4a from 'b4a'
-import * as pure from 'nostr-tools/pure'
+import { keys } from '../lib/keys.ts'
 import AnyPath from '../index.ts'
 import PrivateNtfyCarrier from '../lib/ntfy-private.ts'
 import { decrypt, deviceKeys, vapidKeys } from '../lib/push.ts'
@@ -17,8 +16,7 @@ async function settle() {
 }
 
 function person(topic: string) {
-  const secret = pure.generateSecretKey()
-  return { secret, key: pure.getPublicKey(secret), inbox: SERVER + '/' + topic }
+  return { ...keys(), inbox: SERVER + '/' + topic }
 }
 
 function start(
@@ -238,10 +236,10 @@ test('junk on the topic is passed over', async (t) => {
   t.is(B.got.length, 0)
 })
 
-test('a clock that is ahead never dates a message later than now', (t) => {
+test('a message dated later than now says so, for the app to judge', (t) => {
   const { server, a, b, B } = pair()
   B.carrier.take(seal(a.secret, b.key, { text: 'x' }, server.time + 5000))
-  t.is(B.got[0].at, server.time * 1000)
+  t.is(B.got[0].at, (server.time + 5000) * 1000)
 })
 
 test('in AnyPath the same words said twice both arrive', async (t) => {

@@ -15,6 +15,7 @@
   "dependencies": {
     "anypath": "file:..",
     "b4a": "^1.9.1",
+    "bare-abort-controller": "^1.0.1",
     "bare-crypto": "^1.18.0",
     "bare-events": "^2.10.3",
     "bare-fetch": "^3.5.0",
@@ -29,6 +30,7 @@
     "uqr": "^0.1.3"
   },
   "devDependencies": {
+    "bare-http1": "^4.6.3",
     "brittle": "^4.6.1"
   }
 }

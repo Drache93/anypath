@@ -37,7 +37,7 @@ export class FakeNet extends EventEmitter implements Net {
     return this.server.publish(url, text)
   }
 
-  post() {
+  post(url: string, init: any): Promise<any> {
     return Promise.reject(new Error('no push here'))
   }
 }

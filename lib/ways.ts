@@ -50,7 +50,7 @@ export function parseInvite(text: string): Invite | null {
   const inbox = parts.get('inbox')
   const name = parts.get('name') ?? ''
   if (key === undefined || !/^[0-9a-f]{64}$/.test(key) || !isUrl(inbox)) return null
-  return { key, inbox, name: clean(name) }
+  return { key, inbox, name: cleanName(name) }
 }
 
 export function hello({ name, way }: Hello): Data {
@@ -68,7 +68,7 @@ export function parseHello(data: Data): Hello | null {
   }
   const way = parseWay(body?.way)
   if (way === null || typeof body.name !== 'string') return null
-  return { name: clean(body.name), way }
+  return { name: cleanName(body.name), way }
 }
 
 // Only what's needed, checked, as it came from elsewhere.
@@ -101,9 +101,8 @@ function isKey(text: unknown, length: number): boolean {
 
 // A name to show on one line: nothing that moves a terminal's cursor or turns
 // the writing round.
-function clean(name: string): string {
-  return name
-    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '')
-    .trim()
-    .slice(0, 40)
+export function cleanName(name: string): string {
+  const shown = name.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, '').trim()
+  // By whole letters, so as not to leave half of one.
+  return [...shown].slice(0, 40).join('')
 }

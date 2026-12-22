@@ -1,4 +1,5 @@
 import EventEmitter from 'bare-events'
+import AbortController from 'bare-abort-controller'
 import fetch from 'bare-fetch'
 import ws from 'bare-ws'
 import type { Post } from 'anypath/push'
@@ -11,11 +12,13 @@ const TIMEOUT = 30_000
 export default class Internet extends EventEmitter implements Net {
   server: string
   token: string | null
+  timeout: number
 
-  constructor(server: string, token: string | null) {
+  constructor(server: string, token: string | null, opts: { timeout?: number } = {}) {
     super()
     this.server = server
     this.token = token
+    this.timeout = opts.timeout ?? TIMEOUT
   }
 
   open(url: string): any {
@@ -29,24 +32,35 @@ export default class Internet extends EventEmitter implements Net {
   }
 
   async publish(url: string, text: string) {
-    const res = await this._fetch(url, { method: 'POST', body: text })
-    const answer = await res.json().catch(() => null)
-    return { status: res.status, id: answer?.id ?? null, time: answer?.time ?? null }
+    const { status, body } = await this._fetch(url, { method: 'POST', body: text })
+    let answer: any = null
+    try {
+      answer = JSON.parse(body)
+    } catch {} // not every server answers in JSON
+    return { status, id: answer?.id ?? null, time: answer?.time ?? null }
   }
 
-  post: Post = async (url, init) => {
-    const res = await this._fetch(url, init)
-    await res.arrayBuffer()
-    return res
-  }
+  post: Post = (url, init) => this._fetch(url, init)
 
-  // Never waits forever on a server that doesn't answer.
-  _fetch(url: string, init: object): Promise<any> {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('no answer')), TIMEOUT)
-      fetch(url, init)
-        .then(resolve, reject)
-        .finally(() => clearTimeout(timer))
+  // The whole answer, or an error once it has taken too long: a server that
+  // stops halfway is let go.
+  async _fetch(url: string, init: object) {
+    const stop = new AbortController()
+    let timer: any
+    const late = new Promise<never>((resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error('no answer'))
+        stop.abort(null)
+      }, this.timeout)
     })
+    const whole = async () => {
+      const res = await fetch(url, { ...init, signal: stop.signal })
+      return { status: res.status, headers: res.headers, body: await res.text() }
+    }
+    try {
+      return await Promise.race([whole(), late])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 }

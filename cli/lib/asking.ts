@@ -15,6 +15,9 @@ interface Question {
 }
 
 const NAME = 'ask'
+// How far ahead of ours their clock may be. Past that there's no telling how
+// old a message is.
+export const AHEAD = 2 * 60_000
 
 // Ask someone and wait for their answer: the choice they picked, or what
 // they wrote if there are none. Null if none came in `timeout` ms. One
@@ -27,6 +30,12 @@ export async function ask(
 ): Promise<string | null> {
   const { home } = machine
   const choices = opts.choices ?? []
+  // Answered too late, such a word would run what `listen` has for it.
+  const words = Object.keys(home.words() ?? {})
+  const both = choices.find((choice) => words.some((word) => matches(word, choice)))
+  if (both !== undefined) {
+    throw new Problem('"' + both + '" is a word in commands.json, so it can\'t be a choice too.')
+  }
   const lock = home.lock(NAME)
   await lock.wait()
   try {
@@ -34,8 +43,7 @@ export async function ask(
     const answers = (lock.read()?.answers ?? []).slice(-20)
     lock.write({ to: person.key, choices, answers })
 
-    const asked = Math.floor(machine.now() / 1000) * 1000
-    const answer = wait(machine, person, choices, asked, opts.timeout)
+    const answer = new Answer(machine, person, choices, answers)
     const question = choices.length === 0 ? text : text + '\n\nAnswer: ' + choices.join(' / ')
     const failed = await machine.send(person, question)
     if (failed !== null) {
@@ -43,7 +51,7 @@ export async function ask(
       throw new Problem('Not sent: ' + failed)
     }
 
-    const got = await answer.done
+    const got = await answer.wait(opts.timeout)
     if (got === null) {
       await machine.send(person, 'Too late to answer now: ' + text.slice(0, 200))
       return null
@@ -72,43 +80,83 @@ export function waiting(home: Home, key: string): string[] {
   return question !== null && question.to === key && lock.held() ? question.choices : []
 }
 
-function wait(
-  machine: Machine,
-  person: Person,
-  choices: string[],
-  asked: number,
-  timeout: number
-): { done: Promise<{ id: string; text: string } | null>; stop: () => void } {
-  let stop = () => {}
-  const done = new Promise<{ id: string; text: string } | null>((resolve) => {
-    const finish = (answer: { id: string; text: string } | null) => {
-      clearTimeout(timer)
-      machine.off('message', onmessage)
-      resolve(answer)
+interface Given {
+  id: string
+  text: string
+}
+
+// Watches for the answer to one question, from before it's sent.
+class Answer {
+  machine: Machine
+  person: Person
+  choices: string[]
+  // Ids of answers to earlier questions, which a server might send again.
+  used: string[]
+
+  // When the question had gone out (ms): null until then.
+  _asked: number | null
+  _early: any[]
+  _onmessage: (msg: any) => void
+  _give: (given: Given | null) => void
+
+  constructor(machine: Machine, person: Person, choices: string[], used: string[]) {
+    this.machine = machine
+    this.person = person
+    this.choices = choices
+    this.used = used
+
+    this._asked = null
+    this._early = []
+    this._onmessage = (msg) => this._hear(msg)
+    this._give = () => {}
+
+    machine.on('message', this._onmessage)
+  }
+
+  // Once the question has gone out: the answer, or null after `timeout` ms.
+  async wait(timeout: number): Promise<Given | null> {
+    // Whole seconds, as messages are dated.
+    this._asked = Math.floor(this.machine.now() / 1000) * 1000
+    let timer
+    const given = await new Promise<Given | null>((resolve) => {
+      this._give = resolve
+      timer = setTimeout(() => resolve(null), timeout)
+      for (const msg of this._early) this._hear(msg)
+    })
+    clearTimeout(timer)
+    this.stop()
+    return given
+  }
+
+  stop(): void {
+    this.machine.off('message', this._onmessage)
+  }
+
+  _hear(msg: any): void {
+    if (msg.from !== this.person.key || msg.data !== undefined) return
+    if (this.used.includes(msg.id)) return
+    if (this._asked === null) {
+      this._early.push(msg)
+      return
     }
-    const timer = setTimeout(() => finish(null), timeout)
-    const onmessage = (msg: any) => {
-      if (msg.from !== person.key || msg.data !== undefined) return
-      const text = choices.length === 0 ? msg.text.trim() : pick(choices, msg.text)
-      if (text === '' || text === null) {
-        // `listen` says what it knows, if it's running.
-        if (!machine.home.lock('listen').held()) {
-          machine.send(person, 'Please answer one of: ' + choices.join(' / '))
-        }
-        return
-      }
-      // Written before they could have read the question, so it's about
-      // something else.
-      if (msg.at <= asked) {
-        machine.send(person, 'That was sent before my question. Please answer again.')
-        return
-      }
-      finish({ id: msg.id, text })
+    const text = this.choices.length === 0 ? msg.text.trim() : pick(this.choices, msg.text)
+    if (text === '' || text === null) {
+      // `listen` says what it knows, if it's running.
+      if (this.machine.home.lock('listen').held()) return
+      this._say('Please answer one of: ' + this.choices.join(' / '))
+    } else if (msg.at <= this._asked) {
+      // Before they could have read it, so about something else.
+      this._say('That is dated before my question. Please answer again, or check your clock.')
+    } else if (msg.at > this.machine.now() + AHEAD) {
+      this._say("I can't take that: my clock and yours are too far apart.")
+    } else {
+      this._give({ id: msg.id, text })
     }
-    machine.on('message', onmessage)
-    stop = () => finish(null)
-  })
-  return { done, stop }
+  }
+
+  _say(text: string): void {
+    this.machine.send(this.person, text)
+  }
 }
 
 function pick(choices: string[], text: string): string | null {

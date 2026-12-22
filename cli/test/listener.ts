@@ -1,12 +1,14 @@
 import test from 'brittle'
 import fs from 'bare-fs'
 import path from 'bare-path'
+import b4a from 'b4a'
+import { decrypt, deviceKeys, vapidKeys } from 'anypath/push'
 import { ask } from '../lib/asking.ts'
 import { choose } from '../lib/link.ts'
 import Listener from '../lib/listener.ts'
 import Machine from '../lib/machine.ts'
 import { parseWords } from '../lib/words.ts'
-import { Phone, setup, settle, until } from './fake.ts'
+import { Phone, SERVER, setup, settle, until } from './fake.ts'
 
 function listen(all: Awaited<ReturnType<typeof setup>>, words: object) {
   const { home, net, now } = all
@@ -195,4 +197,47 @@ test('commands.json: what is wrong is said, by word', (t) => {
   t.alike(parseWords({ ' Back  up ': { run: ['b'], timeout: 5 } }, 'f'), [
     { word: 'Back up', run: ['b'], timeout: 5000 }
   ])
+})
+
+test('a message dated in the future is not run: its age is unknown', async (t) => {
+  const all = await setup(t)
+  const { machine } = listen(all, { restart: ['echo', 'ran'] })
+  await machine.open()
+  all.server.time += 7200
+  all.phone.say('restart')
+  all.server.time -= 7200
+  await until(() => all.phone.got.length > 0)
+  t.ok(/clock/.test(all.phone.got[0]))
+  machine.close()
+})
+
+test('someone with a new address keeps the name they were linked by', async (t) => {
+  const all = await setup(t)
+  const second = new Phone(all.server, all.key, all.inbox, 'upsecond')
+  all.home.keep({ key: second.key, name: 'phone 2', way: { topic: second.inbox }, at: 0 })
+  const { machine } = listen(all, { status: ['true'] })
+  await machine.open()
+  second.hello('phone', 'https://ntfy.example.org/upnew')
+  await until(() => JSON.stringify(all.home.config()).includes('upnew'))
+  t.is(all.home.person(second.key)!.name, 'phone 2')
+  machine.close()
+})
+
+test('a phone reached by push gets the answer there', async (t) => {
+  const all = await setup(t)
+  const device = deviceKeys()
+  const push = { endpoint: SERVER + '/upx?up=1', p256dh: device.publicKey, auth: device.auth }
+  const person = all.home.person(all.phone.key)!
+  all.home.keep({ ...person, way: { push, vapid: vapidKeys() } })
+  all.net.post = (url: string, init: any) => {
+    t.is(url, push.endpoint)
+    all.phone.carrier.take(JSON.parse(b4a.toString(decrypt(device, init.body)!)))
+    return Promise.resolve({ status: 200, headers: { get: () => null } })
+  }
+  const { machine } = listen(all, { status: ['echo', 'fine'] })
+  await machine.open()
+  all.phone.say('status')
+  await until(() => all.phone.got.length > 0)
+  t.alike(all.phone.got, ['fine'])
+  machine.close()
 })

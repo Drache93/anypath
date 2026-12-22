@@ -1,6 +1,6 @@
 import EventEmitter from 'bare-events'
 import { parseHello } from 'anypath/ways'
-import { isAnswer, waiting } from './asking.ts'
+import { AHEAD, isAnswer, waiting } from './asking.ts'
 import { run } from './run.ts'
 import { matches } from './words.ts'
 import type { Incoming } from 'anypath'
@@ -54,8 +54,10 @@ export default class Listener extends EventEmitter {
     if (msg.data !== undefined) {
       const hello = parseHello(msg.data)
       if (hello === null || msg.at! <= person.at) return
-      this.home.keep({ key: person.key, ...hello, at: msg.at! })
-      this.emit('log', hello.name + ' has a new address')
+      // Under the name they were linked by, so nobody takes another's.
+      const at = Math.min(msg.at!, this.machine.now())
+      this.home.keep({ ...person, way: hello.way, at })
+      this.emit('log', person.name + ' has a new address')
       return
     }
     this.idle = this.idle.then(() => this._handle(person, msg))
@@ -87,6 +89,11 @@ export default class Listener extends EventEmitter {
           minutes +
           ' minutes late, so I did nothing. Send it again if you still want it.'
       )
+    }
+
+    if (age < -AHEAD) {
+      this.emit('log', word.word + ' from ' + person.name + ' is dated in the future, not run')
+      return this._tell(person, 'I did nothing: my clock and yours are too far apart.')
     }
 
     const { code, output, why } = await run(word.run, word.timeout)

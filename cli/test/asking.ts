@@ -1,7 +1,9 @@
 import test from 'brittle'
+import path from 'bare-path'
 import { ask } from '../lib/asking.ts'
 import { choose } from '../lib/link.ts'
 import Machine from '../lib/machine.ts'
+import write from '../lib/write.ts'
 import { setup, settle, until } from './fake.ts'
 
 async function start(t: any) {
@@ -100,4 +102,57 @@ test('a long text is cut to what fits, never inside a letter', async (t) => {
   t.ok(machine.carrier.fits(person.key, cut))
   t.ok(/^(😀)+…$/u.test(cut))
   t.is(machine.cut(person, 'short'), 'short')
+})
+
+test('ask: a yes written while the question was still going out does not count', async (t) => {
+  const { server, phone, net, machine, person } = await start(t)
+  await machine.open()
+  const publish = net.publish.bind(net)
+  let go = () => {}
+  net.publish = async (url, text) => {
+    await new Promise<void>((resolve) => (go = resolve))
+    return publish(url, text)
+  }
+  const asking = ask(machine, person, 'Second?', { choices: ['yes'], timeout: 5000 })
+  await settle()
+  server.time += 3
+  phone.say('yes')
+  await settle()
+  net.publish = publish
+  go()
+  await until(() => phone.got.length > 1)
+  t.ok(phone.got.some((text) => /before my question/.test(text)))
+  server.time += 5
+  phone.say('yes')
+  t.is(await asking, 'yes')
+})
+
+test('ask: an answer sent again, or dated far ahead, does not answer the next', async (t) => {
+  const { server, phone, inbox, home, net, now, machine, person } = await start(t)
+  const first = ask(machine, person, 'Install?', { choices: ['yes'], timeout: 5000 })
+  await until(() => phone.got.length > 0)
+  server.time += 100
+  phone.say('yes')
+  server.time -= 100
+  t.is(await first, 'yes')
+  const old = server.messages.filter((m) => inbox.endsWith(m.topic)).at(-1)!.message
+
+  // Another run of the command, which has seen nothing itself.
+  const next = new Machine(home, net, { now, follow: true })
+  const second = ask(next, person, 'Wipe it?', { choices: ['yes'], timeout: 300 })
+  await until(() => phone.got.length > 1)
+  server.post('upmachine', old)
+  server.time += 1000
+  phone.say('yes')
+  server.time -= 1000
+  t.is(await second, null)
+  t.ok(phone.got.some((text) => /clock/.test(text)))
+  next.close()
+})
+
+test('ask: a word that listen runs cannot be a choice', async (t) => {
+  const { home, machine, person } = await start(t)
+  write(path.join(home.dir, 'commands.json'), '{ "Restart": ["reboot"] }')
+  const asking = ask(machine, person, 'Now?', { choices: ['restart'], timeout: 50 })
+  await t.exception(asking, /commands\.json/)
 })

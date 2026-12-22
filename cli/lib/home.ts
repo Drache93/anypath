@@ -1,10 +1,10 @@
 import fs from 'bare-fs'
 import path from 'bare-path'
-import process from 'bare-process'
 import b4a from 'b4a'
 import { keys } from 'anypath/keys'
 import Lock from './lock.ts'
 import Problem from './problem.ts'
+import write from './write.ts'
 import type { PrivateNtfyState } from 'anypath/ntfy/private'
 import type { Way } from 'anypath/ways'
 
@@ -27,7 +27,7 @@ export interface Config {
   people: Person[]
 }
 
-// Everything the command keeps, in one folder only its user can read: the
+// Everything the command keeps, in one folder, readable only by its user: the
 // machine's key, its settings and the people it's linked with, and how far
 // `listen` has read. Read from disk each time, as `listen` stays running
 // while `link` adds someone.
@@ -44,7 +44,7 @@ export default class Home {
     const saved = this._read('key')
     if (saved !== null) return b4a.from(saved.trim(), 'hex')
     const { secret } = keys()
-    this._write('key', b4a.toString(secret, 'hex') + '\n')
+    write(path.join(this.dir, 'key'), b4a.toString(secret, 'hex') + '\n')
     return secret
   }
 
@@ -54,7 +54,7 @@ export default class Home {
   }
 
   save(config: Config): void {
-    this._write('config.json', JSON.stringify(config, null, 2) + '\n')
+    write(path.join(this.dir, 'config.json'), JSON.stringify(config, null, 2) + '\n')
   }
 
   person(key: string): Person | null {
@@ -81,7 +81,7 @@ export default class Home {
   }
 
   saveHeard(state: PrivateNtfyState): void {
-    this._write('heard.json', JSON.stringify(state))
+    write(path.join(this.dir, 'heard.json'), JSON.stringify(state))
   }
 
   // The words `listen` answers to, as written by hand.
@@ -110,19 +110,5 @@ export default class Home {
       if (err.code === 'ENOENT') return null
       throw new Problem("Can't read " + path.join(this.dir, name) + ': ' + err.message)
     }
-  }
-
-  // Whole or not at all, even if the machine stops halfway.
-  _write(name: string, text: string): void {
-    const file = path.join(this.dir, name)
-    const next = file + '.' + process.pid + '.new'
-    const fd = fs.openSync(next, 'w', 0o600)
-    try {
-      fs.writeSync(fd, b4a.from(text))
-      fs.fsyncSync(fd)
-    } finally {
-      fs.closeSync(fd)
-    }
-    fs.renameSync(next, file)
   }
 }

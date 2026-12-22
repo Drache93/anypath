@@ -21,3 +21,7 @@ declare module 'paparam' {
   export function header(text: string): Part
   export function summary(text: string): Part
 }
+
+interface ImportMeta {
+  dirname: string
+}

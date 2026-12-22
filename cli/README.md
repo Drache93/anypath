@@ -10,6 +10,7 @@ It runs on [Bare](https://github.com/holepunchto/bare), from a copy of this repo
 
 ```
 npm install --global bare
+npm install
 npm install --prefix cli
 npm install --global ./cli
 ```
@@ -37,7 +38,7 @@ ntfy access '*' 'up*' write-only
 
 ### `anypath send <text>`
 
-Exits with 0 once the server has the message, 2 with the reason if not. `--to <name>` says who, if more than one person is linked.
+Exits with 0 once the server has the message, 2 with the reason if not. Put `--` before a text that may start with a dash: `anypath send -- "-5 degrees"`. `--to <name>` says who, if more than one person is linked.
 
 ### `anypath ask <text>`
 
@@ -49,7 +50,7 @@ if [ "$(anypath ask 'Install the updates?' -c yes -c no)" = yes ]; then
 fi
 ```
 
-One question waits at a time on a machine; the next takes its turn. Only a message written after the question can answer it.
+One question waits at a time on a machine; the next takes its turn, and its time starts once it's asked. Only a message written after the question can answer it, going by the clocks on both ends. A word that `listen` runs can't be a choice too.
 
 ### `anypath listen`
 
@@ -62,7 +63,7 @@ Runs a program when you send its word, and sends back what it said. The words ar
 }
 ```
 
-Each word runs exactly what's listed, never through a shell, and nothing else from your message reaches it. One runs at a time, for up to `timeout` seconds (60). A message more than five minutes old isn't run, and none is ever run twice.
+Each word runs exactly what's listed, never through a shell, and nothing else from your message reaches it. One runs at a time, for up to `timeout` seconds (60). A message more than five minutes old isn't run, nor one dated in the future, which means one of the two clocks is wrong. None is ever run twice. Out of time, the program itself is stopped, but not others it started.
 
 To keep it running on Linux, as a user of its own rather than root:
 
@@ -84,10 +85,10 @@ WantedBy=multi-user.target
 
 ## What to know
 
-- Everything is kept in `~/.anypath`, or the folder in `--home` or `ANYPATH_HOME`, readable only by its user. Whoever can read it can write to you as this machine and read what you send it: if a machine is stolen, remove it in your app.
-- Whoever sees this machine's address can write to it, but only people you said yes to are ever listened to.
+- Everything is kept in `~/.anypath`, or the folder in `--home` or `ANYPATH_HOME`, in files readable only by their user. Whoever can read it can write to you as this machine and read what you send it: if a machine is stolen, remove it in your app.
+- Show this machine's address only to people you'd link. Whoever has it can write to the machine: they're never listened to, but could get in the way of linking.
 - The ntfy server sees that something was sent, when, how long it roughly is and from which IP address. It never sees the words or the keys. It could hold a message back.
-- About 2,200 letters fit in a message to a phone. Longer output from `listen` is cut.
+- About 2,200 plain letters fit in a message to a phone, or half that in Cyrillic. Longer output from `listen` is cut.
 
 ## Tests
 

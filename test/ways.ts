@@ -51,3 +51,9 @@ test('a name cannot write over the screen it is shown on', (t) => {
   const name = '\u001b[2Jphone\n\u202e'
   t.is(parseHello(hello({ name, way: { topic: inbox } }))!.name, '[2Jphone')
 })
+
+test('a long name is cut between letters', (t) => {
+  const name = 'x'.repeat(39) + '😀😀'
+  const link = invite({ key, inbox, name })
+  t.is(parseInvite(link)!.name, 'x'.repeat(39) + '😀')
+})

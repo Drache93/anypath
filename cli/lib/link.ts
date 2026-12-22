@@ -2,7 +2,7 @@ import b4a from 'b4a'
 import crypto from 'bare-crypto'
 import { renderUnicodeCompact } from 'uqr'
 import { keys, shortKey } from 'anypath/keys'
-import { invite, parseHello } from 'anypath/ways'
+import { cleanName, invite, parseHello } from 'anypath/ways'
 import Machine from './machine.ts'
 import Problem from './problem.ts'
 import type { Config, Person } from './home.ts'
@@ -12,7 +12,8 @@ import type { Net } from './types.ts'
 // How `link` talks to whoever runs it.
 export interface Terminal {
   print(text: string): void
-  question(text: string): Promise<string>
+  // `fresh`: what was typed before it was asked doesn't count.
+  question(text: string, opts?: { fresh?: boolean }): Promise<string>
 }
 
 // Set this machine up: its ntfy server, asked for as none is assumed, and an
@@ -32,7 +33,7 @@ export async function setUp(home: Home, terminal: Terminal, name: string): Promi
   const pasted = (await terminal.question('Access token' + (had ? ' [saved]' : '') + ': ')).trim()
   const token = pasted !== '' ? pasted : had ? saved.token : null
   const config: Config = {
-    name: name.slice(0, 40),
+    name: cleanName(name),
     server,
     token,
     // `up`, as push apps' topics start: a server set up to let anyone write
@@ -62,7 +63,7 @@ export async function link(
     machine.on('message', (msg: any) => {
       const hello = msg.data === undefined ? null : parseHello(msg.data)
       if (hello === null) return
-      hellos.push({ key: msg.from, ...hello, at: msg.at })
+      hellos.push({ key: msg.from, ...hello, at: Math.min(msg.at, machine.now()) })
       wake()
     })
     await machine.open()
@@ -76,7 +77,9 @@ export async function link(
       terminal.print(
         '\n' + (person.name || 'Someone') + ' wants to link. Their key: ' + shortKey(person.key)
       )
-      const answer = await terminal.question('Is that the key your phone shows? [y/N] ')
+      const answer = await terminal.question('Is that the key your phone shows? [y/N] ', {
+        fresh: true
+      })
       if (!/^y(es)?$/i.test(answer.trim())) {
         terminal.print('Not linked. Still waiting…')
         continue

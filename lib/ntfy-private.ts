@@ -1,3 +1,4 @@
+import '#nostr-globals'
 import EventEmitter from 'bare-events'
 import b4a from 'b4a'
 import NtfyCarrier from './ntfy.ts'
@@ -68,7 +69,8 @@ export interface PrivateNtfyOptions {
 //
 // `at` on what comes in is when the writer signed it, so an app that acts on
 // messages can refuse old ones: a server could hold one back, or send it again
-// long after.
+// long after. It's by the writer's clock, and left as it is even if it's later
+// than now: that means one of the two clocks is wrong, and its age is unknown.
 //
 // Events: update, sent (Sent), message (Incoming).
 export default class PrivateNtfyCarrier extends EventEmitter {
@@ -181,14 +183,13 @@ export default class PrivateNtfyCarrier extends EventEmitter {
     if (this.way(note.from) === null && !this._stranger()) return
     this._remember(note.id)
 
-    this._senders.set(note.from, this.now())
+    if (this.way(note.from) !== null) this._senders.set(note.from, this.now())
     const incoming: Incoming = {
       via: this.name,
       from: note.from,
       text: note.text,
       id: note.id,
-      // The writer's clock: never later than ours.
-      at: Math.min(note.at * 1000, this.now()),
+      at: note.at * 1000,
       direct: true,
       proof: { kind: 'key', key: note.from }
     }
@@ -197,7 +198,7 @@ export default class PrivateNtfyCarrier extends EventEmitter {
     this.emit('update')
   }
 
-  // Everyone who wrote to us since we started.
+  // Everyone we know who wrote to us since we started.
   peers(): Seen[] {
     const seen: Seen[] = []
     for (const [address, at] of this._senders) {

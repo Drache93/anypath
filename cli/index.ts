@@ -72,7 +72,7 @@ const main = command(
       go(async () => {
         const home = open(flags)
         const person = choose(home, flags.to)
-        const failed = await machine(home, false).send(person, args.text)
+        const failed = await machine(home, false).send(person, args.text.trim())
         if (failed !== null) throw new Problem('Not sent: ' + failed)
       })
   ),
@@ -95,7 +95,10 @@ const main = command(
           throw new Problem('--timeout is in seconds, up to a day.')
         }
         const timeout = seconds * 1000
-        const answer = await ask(machine(home, true), person, args.text, { choices, timeout })
+        const answer = await ask(machine(home, true), person, args.text.trim(), {
+          choices,
+          timeout
+        })
         if (answer === null) {
           console.error('No answer in time.')
           Bare.exit(1)
@@ -140,13 +143,20 @@ const main = command(
 if (Bare.argv.length <= 2) console.log(main.help())
 else {
   try {
-    main.parse(Bare.argv.slice(2))
+    main.parse(spaced(Bare.argv.slice(2)))
   } catch (err: any) {
     if (err.name !== 'Bail') throw err
     // Such as "MISSING_ARG: <text>".
     console.error(err.message + '\nSee: anypath --help')
     Bare.exit(2)
   }
+}
+
+// What follows `--` is text, even if it starts with a dash. The parser has no
+// such rule, but takes an argument that starts with a space as it is.
+function spaced(argv: string[]): string[] {
+  const i = argv.indexOf('--')
+  return i === -1 ? argv : [...argv.slice(0, i), ' ' + argv.slice(i + 1).join(' ')]
 }
 
 function open(flags: any): Home {
