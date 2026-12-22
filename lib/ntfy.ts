@@ -279,8 +279,9 @@ export default class NtfyCarrier extends EventEmitter {
       this._ours.add(id)
       // Its echo may only come next run, when `_ours` is gone.
       const server = this._servers.get(parse(sent.address!).origin)
-      if (server !== undefined && !server.seen.has(id))
+      if (server !== undefined && !server.seen.has(id)) {
         this._remember(server, id, time ?? this._seconds())
+      }
     }
     // What came in while it was being published: ours dropped, the rest let
     // through as soon as nothing is in flight for that text.
