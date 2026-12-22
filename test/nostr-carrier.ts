@@ -168,6 +168,8 @@ test('a message to us comes in, from its sender', async (t) => {
     {
       via: 'nostr',
       from: ana.pub,
+      relay: relay.url,
+      signed: got[0].signed,
       text: 'meet at the hut',
       proof: { kind: 'key', key: ana.pub }
     }
@@ -449,6 +451,8 @@ test('data to us comes in, proven by its sender key', async (t) => {
     {
       via: 'nostr',
       from: ana.pub,
+      relay: relay.url,
+      signed: got[0].signed,
       text: '',
       data: { type: 'ekho/keys', body: '{"seq":1}' },
       proof: { kind: 'key', key: ana.pub }
@@ -487,4 +491,69 @@ test('a relay answering with a reason that is not text is ignored', async (t) =>
   relay.sockets[0].raw('["OK","x",false,{"toString":1,"valueOf":1}]')
   await settle()
   t.ok(carrier.live())
+})
+
+async function two() {
+  const all = await setup()
+  const ours = new FakeRelay('wss://ours.test')
+  all.carrier.attach(ours.url, ours.connect())
+  await settle()
+  return { ...all, ours }
+}
+
+const wraps = (relay: FakeRelay) => relay.events.filter((e) => e.kind === 1059).length
+
+test('someone with relays of their own: only those get it, messages and data', async (t) => {
+  const { carrier, relay, ours } = await two()
+  const ana = keys().pub
+  const ivan = keys().pub
+  carrier.only = (pub) => (pub === ana ? [ours.url] : null)
+
+  carrier.send(peer({ nostr: [ana] }), { text: 'hi' })
+  carrier.send(peer({ nostr: [ana] }), { text: '', data: { type: 'a/b', body: '{}' } })
+  await settle()
+  t.is(wraps(ours), 2)
+  t.is(wraps(relay), 0)
+
+  carrier.send(peer({ nostr: [ivan] }), { text: 'hi' })
+  await settle()
+  t.is(wraps(ours), 3)
+  t.is(wraps(relay), 1, 'everyone else as before')
+})
+
+test('while none of their relays is on, not reached and never sent elsewhere', async (t) => {
+  const { carrier, relay, ours } = await two()
+  const to = peer({ nostr: [keys().pub] })
+  carrier.only = () => [ours.url]
+  t.is(carrier.reaches(to), 'now')
+  t.ok(carrier.up(ours.url))
+
+  carrier.detach(ours.url)
+  t.absent(carrier.up(ours.url))
+  t.is(carrier.reaches(to), 'maybe')
+  t.is(carrier.send(to, { text: 'hi' }).reason, 'RELAY_OFFLINE')
+  await settle()
+  t.is(wraps(relay), 0)
+})
+
+test('one message to the relays named, whatever else is said for them', async (t) => {
+  const { carrier, relay, ours } = await two()
+  const sent = carrier.send(peer({ nostr: [keys().pub] }), { text: 'hi' }, { relays: [ours.url] })
+  await settle()
+  t.is(sent.state, 'sent')
+  t.is(wraps(ours), 1)
+  t.is(wraps(relay), 0)
+})
+
+test('a message says which relay it came from, and when it was written', async (t) => {
+  const { carrier, ours, me } = await two()
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+  const ana = keys()
+
+  const before = Math.floor(Date.now() / 1000) * 1000
+  ours.inject(nip17.wrapEvent(ana.secret, { publicKey: me.pub }, 'hi') as any)
+  await settle()
+  t.is(got[0].relay, ours.url)
+  t.ok(got[0].signed >= before && got[0].signed <= Date.now() + 1000, 'to the second')
 })

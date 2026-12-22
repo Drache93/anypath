@@ -110,6 +110,10 @@ export interface Incoming {
   // Said before we were listening, and passed on now: what a relay replays
   // from the last hour when a channel is followed.
   old?: boolean
+  // On Nostr, the relay the first copy came from, and when its sender's own
+  // clock said it was written (ms), or null where it doesn't.
+  relay?: string
+  signed?: number | null
   // What proved who sent it, where something did: the key that signed it or
   // that only the sender could write with, or the account the server says
   // sent it. Absent when the carrier can't tell: the name is only a claim.

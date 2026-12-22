@@ -79,7 +79,8 @@ interface Pending {
 // The app opens each relay's WebSocket and hands it over with `attach`. The
 // carrier answers the relay's auth challenge (NIP-42), subscribes to wraps
 // for us, and publishes to every relay that's on: `sent` once any one takes
-// it, `failed` once all refuse it.
+// it, `failed` once all refuse it. For someone `only` names relays for, it
+// goes to those and no other, and they aren't reached while none is on.
 //
 // What comes in is checked before it's read: the frame's size, the wrap's
 // own signature (nostr-tools checks only the seal's), and that the seal and
@@ -92,6 +93,8 @@ export default class NostrCarrier extends EventEmitter {
   caps: Caps
   now: () => number
   known: (pub: string) => boolean
+  // The only relays what we send someone may go to, or null for every one.
+  only: (pub: string) => string[] | null
   strangerLimit: number
   publicKey: string
 
@@ -114,6 +117,7 @@ export default class NostrCarrier extends EventEmitter {
       name?: string
       now?: () => number
       known?: (pub: string) => boolean
+      only?: (pub: string) => string[] | null
       strangerLimit?: number
       // Ask relays only for wraps from this time on (seconds).
       since?: number
@@ -128,6 +132,7 @@ export default class NostrCarrier extends EventEmitter {
     this.caps = CAPS
     this.now = opts.now ?? Date.now
     this.known = opts.known ?? (() => false)
+    this.only = opts.only ?? (() => null)
     this.strangerLimit = opts.strangerLimit ?? 10
     this.publicKey = pure.getPublicKey(secret)
 
@@ -204,14 +209,21 @@ export default class NostrCarrier extends EventEmitter {
     return false
   }
 
-  // Anyone with a key while a relay is on: a relay can't say whether the
-  // recipient reads it.
-  reaches(peer: Peer): Reach {
-    if ((peer.addresses[this.name] ?? []).length === 0) return 'no'
-    return this.live() ? 'now' : 'maybe'
+  // Whether that relay is on.
+  up(url: string): boolean {
+    return this._relays.get(url)?.on === true
   }
 
-  send(peer: Peer, out: Outgoing): Sent {
+  // Anyone with a key while a relay for them is on: a relay can't say
+  // whether the recipient reads it.
+  reaches(peer: Peer): Reach {
+    const keys = peer.addresses[this.name] ?? []
+    if (keys.length === 0) return 'no'
+    return this._for(this.only(keys[0])).length > 0 ? 'now' : 'maybe'
+  }
+
+  // `relays`: to these only, whatever `only` says.
+  send(peer: Peer, out: Outgoing, opts: { relays?: string[] } = {}): Sent {
     const sent: Sent = {
       id: this._nextId++,
       via: this.name,
@@ -227,6 +239,8 @@ export default class NostrCarrier extends EventEmitter {
 
     if (!this.live()) return fail(sent, 'NOSTR_OFFLINE')
     if (keys.length === 0) return fail(sent, 'NO_KEY')
+    const relays = this._for(opts.relays ?? this.only(keys[0]))
+    if (relays.length === 0) return fail(sent, 'RELAY_OFFLINE')
     const size = data === null ? b4a.byteLength(text) : b4a.byteLength(data.type + data.body)
     if (size > this.caps.text) return fail(sent, 'TOO_LONG')
 
@@ -241,7 +255,6 @@ export default class NostrCarrier extends EventEmitter {
             this._secret,
             sent.address
           )
-    const relays = [...this._relays.values()].filter((r) => r.on)
     this._pending.set(wrap.id, { sent, left: relays.length })
     for (const relay of relays) {
       relay.waiting.add(wrap.id)
@@ -265,6 +278,11 @@ export default class NostrCarrier extends EventEmitter {
       })
     }
     return seen
+  }
+
+  // The relays that are on, of those named or of all.
+  _for(urls: string[] | null): Relay[] {
+    return [...this._relays.values()].filter((r) => r.on && (urls === null || urls.includes(r.url)))
   }
 
   _subscribe(relay: Relay): void {
@@ -292,7 +310,7 @@ export default class NostrCarrier extends EventEmitter {
     else if (type === 'OK' && typeof a === 'string') this._ok(relay, a, b === true, reason)
     else if (type === 'EOSE' && a === this._subId) this._served(relay)
     else if (type === 'CLOSED' && a === this._subId) relay.subscribed = false
-    else if (type === 'EVENT' && a === this._subId) this._event(b)
+    else if (type === 'EVENT' && a === this._subId) this._event(relay, b)
   }
 
   _auth(relay: Relay, challenge: string): void {
@@ -337,7 +355,7 @@ export default class NostrCarrier extends EventEmitter {
     this.emit('update')
   }
 
-  _event(event: unknown): void {
+  _event(relay: Relay, event: unknown): void {
     if (!isWrap(event, this.publicKey)) return
     if (this._ids.has(event.id) || this._dropped.has(event.id)) return
     if (!pure.verifyEvent(event)) return
@@ -371,11 +389,12 @@ export default class NostrCarrier extends EventEmitter {
     this._senders.set(from, this.now())
     // The seal is signed by its sender's key, checked by unwrapEvent.
     const proof = { kind: 'key' as const, key: from }
+    const came = { via: this.name, from, relay: relay.url, signed: signedAt(rumor), proof }
     if (type !== undefined && type !== null) {
       const data = { type, body: rumor.content }
-      this.emit('message', { via: this.name, from, text: '', data, proof })
+      this.emit('message', { ...came, text: '', data })
     } else {
-      this.emit('message', { via: this.name, from, text: rumor.content, proof })
+      this.emit('message', { ...came, text: rumor.content })
     }
     this.emit('update')
   }
@@ -414,6 +433,11 @@ function isWrap(event: any, to: string): event is Event {
     Array.isArray(event.tags) &&
     event.tags.some((t: unknown) => Array.isArray(t) && t[0] === 'p' && t[1] === to)
   )
+}
+
+// When its sender says it was written, in ms, or null for no real time.
+function signedAt(rumor: { created_at: unknown }): number | null {
+  return Number.isSafeInteger(rumor.created_at) ? (rumor.created_at as number) * 1000 : null
 }
 
 function fail(sent: Sent, reason: string): Sent {
