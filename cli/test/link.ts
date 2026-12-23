@@ -6,13 +6,14 @@ import { parseInvite } from 'anypath/ways'
 import Home from '../lib/home.ts'
 import { choose, link, readServer, setUp } from '../lib/link.ts'
 import Problem from '../lib/problem.ts'
-import { FakeTerminal, Phone, setup, until } from './fake.ts'
+import { FakeTerminal, Phone, ntfy, setup, until } from './fake.ts'
+import type { NtfyConfig } from '../lib/home.ts'
 
 test('setting up asks for the server and makes an inbox nobody could guess', async (t) => {
   const { dir } = await setup(t, { alone: true })
   const home = new Home(path.join(dir, 'new'))
   const terminal = new FakeTerminal(['ntfy.example.org/', ' secret '])
-  const config = await setUp(home, terminal, 'server')
+  const config = (await setUp(home, terminal, 'server')) as NtfyConfig
   t.is(config.server, 'https://ntfy.example.org')
   t.is(config.token, 'secret')
   t.ok(/^https:\/\/ntfy\.example\.org\/up[0-9a-f]{32}$/.test(config.inbox))
@@ -21,7 +22,8 @@ test('setting up asks for the server and makes an inbox nobody could guess', asy
   // Nobody linked yet: asked again, and Enter keeps each.
   t.alike(await setUp(home, new FakeTerminal([]), 'server'), config)
   // Another server never gets the first one's token.
-  const moved = await setUp(home, new FakeTerminal(['other.example.org']), 'server')
+  const other = new FakeTerminal(['other.example.org'])
+  const moved = (await setUp(home, other, 'server')) as NtfyConfig
   t.is(moved.token, null)
   t.not(moved.inbox, config.inbox)
 })
@@ -40,7 +42,7 @@ test('linking: the phone answers, whoever is there says yes, a message goes back
   const linking = link(home, net, terminal, { now })
   await until(() => terminal.printed.includes('Waiting'))
   const address = terminal.printed.split('\n').find((line) => line.startsWith('anypath:'))!
-  t.alike(parseInvite(address)!.inbox, home.config()!.inbox)
+  t.alike((parseInvite(address) as any).inbox, ntfy(home).inbox)
 
   phone.hello()
   const person = await linking

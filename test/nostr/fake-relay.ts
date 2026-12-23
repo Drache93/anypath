@@ -14,6 +14,8 @@ export default class FakeRelay {
   sockets: FakeSocket[]
   // Refuse every EVENT with this reason, as a full or hostile relay would.
   refuse: string | null
+  // Answer with this many at most, the newest, as if that were all.
+  most: number
   // Serve and take nothing before auth.
   private: boolean
 
@@ -23,6 +25,7 @@ export default class FakeRelay {
     this.ephemeral = []
     this.sockets = []
     this.refuse = null
+    this.most = Infinity
     this.private = false
   }
 
@@ -147,9 +150,11 @@ export class FakeSocket extends EventEmitter {
         return
       }
       this._subs.set(id, filter)
-      for (const event of this.relay.events) {
-        if (matches(event, filter)) this._push(['EVENT', id, event])
+      let stored = this.relay.events.filter((event) => matches(event, filter))
+      if (stored.length > this.relay.most) {
+        stored = stored.sort((a, b) => b.created_at - a.created_at).slice(0, this.relay.most)
       }
+      for (const event of stored) this._push(['EVENT', id, event])
       this._push(['EOSE', id])
       return
     }
@@ -167,6 +172,7 @@ export class FakeSocket extends EventEmitter {
 function matches(event: Event, filter: Filter): boolean {
   if (filter.kinds && !filter.kinds.includes(event.kind)) return false
   if (filter.since !== undefined && event.created_at < filter.since) return false
+  if (filter.until !== undefined && event.created_at > filter.until) return false
   if (filter.authors && !filter.authors.includes(event.pubkey)) return false
   const p = filter['#p']
   if (p && !event.tags.some((t) => t[0] === 'p' && p.includes(t[1]))) return false

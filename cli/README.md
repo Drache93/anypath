@@ -1,6 +1,6 @@
 # anypath command
 
-Messages from a server, a script or anything with no screen to your phone, and your answers back. They go through an [ntfy](https://ntfy.sh) server you choose, best one of your own, sealed so that the server can't read them and signed so that your phone knows which machine wrote.
+Messages from a server, a script or anything with no screen to your phone, and your answers back. They go through Nostr relays or an [ntfy](https://ntfy.sh) server, whichever you choose and best one of your own, sealed so that it can't read them and signed so that your phone knows which machine wrote.
 
 The other end is an app built on anypath that takes this machine's address, such as [ekho](https://github.com/Casaide/ekho/wiki/Machines) on Android.
 
@@ -27,9 +27,14 @@ anypath listen                                   # answers the words you allow
 
 ### `anypath link`
 
-Asks for your ntfy server and, if reading from it needs one, an access token. Then it shows this machine's address as a code and a link, waits for your phone, and shows the key that answered: say yes only if it's the one your phone shows. Run it again to link another person.
+Asks where messages should go through, then shows this machine's address as a code and a link, waits for your phone, and shows the key that answered: say yes only if it's the one your phone shows. Run it again to link another person.
 
-If your server lets nobody in by default, others must be able to write to topics starting `up`, which push notifications on phones need too:
+- **Nostr relays**: type one, like `wss://relay.example.org`, or up to five with spaces between. Your phone uses the same ones for this machine, so it must reach them too: a relay only your own network reaches works if both are on it, as long as it has an address starting `wss://` with a certificate both trust. Each machine has its own, so one at home can use your relay and one elsewhere a public one.
+- **An ntfy server**: type its address, like `https://ntfy.example.org`, and an access token if reading from it needs one.
+
+To change it later, `anypath forget` whoever is linked and link again.
+
+If your ntfy server lets nobody in by default, others must be able to write to topics starting `up`, which push notifications on phones need too:
 
 ```
 ntfy access '*' 'up*' write-only
@@ -39,7 +44,7 @@ ntfy access '*' 'up*' write-only
 
 ### `anypath send <text>`
 
-Exits with 0 once the server has the message, 2 with the reason if not. Put `--` before a text that may start with a dash: `anypath send -- "-5 degrees"`. `--to <name>` says who, if more than one person is linked.
+Exits with 0 once the server or a relay has the message, 2 with the reason if not. Put `--` before a text that may start with a dash: `anypath send -- "-5 degrees"`. `--to <name>` says who, if more than one person is linked.
 
 ### `anypath ask <text>`
 
@@ -65,7 +70,7 @@ $ anypath read
 - `--wait` waits for the next message if there's nothing new, and prints it as soon as it comes. With `--timeout` seconds it gives up then, and exits with 1.
 - `--json` prints each as a line of JSON, with `from`, `text` and `at`, for a script.
 
-The first time, it prints all that the server still has. After that nothing is missed between two reads for as long as the server keeps messages, 12 hours unless it's set up otherwise. Each message is printed once, unless the command is stopped while printing. Answers to `ask` are left out, and so are the words in `commands.json` while `listen` is there to run them. While a question waits, what could answer it is kept for the first read after. Once you've used `read`, `listen` no longer says which words it knows when you write anything else. One `read` runs at a time.
+The first time, it prints all that the server still has. After that nothing is missed between two reads for as long as the server keeps messages: 12 hours on ntfy unless it's set up otherwise, and usually much longer on a relay. Someone else could fill a relay with messages for this machine, and past 10,000 or so the oldest aren't read: it says so then. Each message is printed once, unless the command is stopped while printing. Answers to `ask` are left out, and so are the words in `commands.json` while `listen` is there to run them. While a question waits, what could answer it is kept for the first read after. Once you've used `read`, `listen` no longer says which words it knows when you write anything else. One `read` runs at a time.
 
 ### `anypath listen`
 
@@ -78,7 +83,7 @@ Runs a program when you send its word, and sends back what it said. The words ar
 }
 ```
 
-Each word runs exactly what's listed, never through a shell, and nothing else from your message reaches it. One runs at a time, for up to `timeout` seconds (60). A message more than five minutes old isn't run, nor one dated in the future, and nothing is if this machine's clock is more than two minutes off the server's: there'd be no telling. None is ever run twice. Out of time, the program itself is stopped, but not others it started.
+Each word runs exactly what's listed, never through a shell, and nothing else from your message reaches it. One runs at a time, for up to `timeout` seconds (60). A message more than five minutes old isn't run, nor one dated in the future, and nothing is if this machine's clock is more than two minutes off the server's: there'd be no telling. Most relays say the time too; with one that doesn't, keep this machine's clock right. None is ever run twice. Out of time, the program itself is stopped, but not others it started.
 
 To keep it running on Linux, as a user of its own rather than root:
 
@@ -103,7 +108,8 @@ WantedBy=multi-user.target
 - Everything is kept in `~/.anypath`, or the folder in `--home` or `ANYPATH_HOME`, in files readable only by their user. Whoever can read it can write to you as this machine and read what you send it: if a machine is stolen, remove it in your app.
 - Show this machine's address only to people you'd link. Whoever has it can write to the machine: they're never listened to, but could get in the way of linking.
 - The ntfy server sees that something was sent, when, how long it roughly is and from which IP address. It never sees the words or the keys. It could hold a message back.
-- About 2,200 plain letters fit in a message to a phone, or half that in Cyrillic. Longer output from `listen` is cut.
+- A Nostr relay also sees whose key each message is for, and can tell that this machine and your phone write to each other. Many relays show anyone who asks which keys get messages, and when. Never who wrote them, or what they say.
+- On Nostr a message can be 16,000 plain letters. On ntfy about 2,200 fit in one to a phone, or half that in Cyrillic. Longer output from `listen` is cut.
 
 ## Tests
 
