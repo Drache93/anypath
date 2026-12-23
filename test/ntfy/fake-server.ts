@@ -7,6 +7,11 @@ interface Message {
   topic: string
   message: string
   title?: string
+  priority?: unknown
+  tags?: unknown
+  click?: unknown
+  attachment?: unknown
+  actions?: unknown
 }
 
 // An ntfy server in memory: topics with their cached messages, publishing
@@ -69,18 +74,19 @@ export default class FakeNtfy {
   post(
     topic: string,
     message: string,
-    opts: { title?: string; silent?: boolean; time?: number } = {}
+    opts: Partial<Message> & { silent?: boolean } = {}
   ): Message {
+    const { silent, ...carried } = opts
     const m: Message = {
+      ...carried,
       id: 'm' + this._next++,
       time: opts.time ?? this.time,
       event: 'message',
       topic,
       message
     }
-    if (opts.title !== undefined) m.title = opts.title
     this.messages.push(m)
-    if (!opts.silent) for (const s of this.sockets) if (s.wants(m)) s.send(m)
+    if (!silent) for (const s of this.sockets) if (s.wants(m)) s.send(m)
     return m
   }
 }
