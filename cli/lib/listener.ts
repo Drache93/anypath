@@ -1,5 +1,4 @@
 import EventEmitter from 'bare-events'
-import { parseHello } from 'anypath/ways'
 import { isAnswer, waiting } from './asking.ts'
 import { APART } from './machine.ts'
 import { run } from './run.ts'
@@ -53,12 +52,9 @@ export default class Listener extends EventEmitter {
     const person = this.home.person(msg.from)
     if (person === null) return
     if (msg.data !== undefined) {
-      const hello = parseHello(msg.data)
-      if (hello === null || msg.at! <= person.at) return
-      // Under the name they were linked by, so nobody takes another's.
-      const at = Math.min(msg.at!, this.machine.now())
-      this.home.keep({ ...person, way: hello.way, at })
-      this.emit('log', person.name + ' has a new address')
+      if (this.home.moved(person, msg, this.machine.now())) {
+        this.emit('log', person.name + ' has a new address')
+      }
       return
     }
     this.idle = this.idle.then(() => this._handle(person, msg))
@@ -75,7 +71,10 @@ export default class Listener extends EventEmitter {
 
     const word = this.words.find((w) => matches(w.word, msg.text))
     if (word === undefined) {
-      const known = [...waiting(this.home, person.key), ...this.words.map((w) => w.word)]
+      const choices = waiting(this.home, person.key)
+      // Written to whoever uses `read`, not to us.
+      if (choices.length === 0 && this.home.read() !== null) return
+      const known = [...choices, ...this.words.map((w) => w.word)]
       return this._tell(person, 'I only know: ' + known.join(', '))
     }
     if (this.machine.clockOff()) {

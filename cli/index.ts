@@ -12,6 +12,7 @@ import Machine from './lib/machine.ts'
 import Internet from './lib/net.ts'
 import Problem from './lib/problem.ts'
 import Prompt from './lib/prompt.ts'
+import { line, read } from './lib/reading.ts'
 import { parseWords } from './lib/words.ts'
 
 const DIR = '--home [folder]'
@@ -90,11 +91,7 @@ const main = command(
         const home = open(flags)
         const person = choose(home, flags.to)
         const choices = readChoices(flags.choice ?? [])
-        const seconds = Number(flags.timeout ?? 600)
-        if (!(seconds > 0 && seconds <= 86400)) {
-          throw new Problem('--timeout is in seconds, up to a day.')
-        }
-        const timeout = seconds * 1000
+        const timeout = milliseconds(flags.timeout ?? 600)
         const answer = await ask(machine(home, true), person, said(args.text), {
           choices,
           timeout
@@ -104,6 +101,35 @@ const main = command(
           Bare.exit(1)
         }
         console.log(answer)
+      })
+  ),
+  command(
+    'read',
+    summary('Print what you were written since the last read'),
+    footer('Prints nothing if nothing came. With --wait, exits with 1 if none came in time.'),
+    flag('--wait|-w', 'with nothing new, wait for the next message'),
+    flag('--timeout [seconds]', 'how long to wait, with --wait (default: until one comes)'),
+    flag('--json', 'print each message as a line of JSON: from, text, at'),
+    flag(DIR, DIR_HELP),
+    ({ flags }) =>
+      go(async () => {
+        const home = open(flags)
+        choose(home, home.config()?.people[0]?.name)
+        const timeout = flags.timeout === undefined ? undefined : milliseconds(flags.timeout)
+        if (timeout !== undefined && !flags.wait) throw new Problem('--timeout goes with --wait.')
+        const { server, token } = home.config()!
+        const some = await read(
+          home,
+          new Internet(server, token),
+          (messages) => {
+            for (const m of messages) {
+              const at = new Date(m.at).toISOString()
+              console.log(flags.json ? JSON.stringify({ ...m, at }) : line(m))
+            }
+          },
+          { wait: flags.wait, timeout }
+        )
+        if (!some && flags.wait) Bare.exit(1)
       })
   ),
   command(
@@ -157,6 +183,12 @@ else {
 function spaced(argv: string[]): string[] {
   const i = argv.indexOf('--')
   return i === -1 ? argv : [...argv.slice(0, i), ' ' + argv.slice(i + 1).join(' ')]
+}
+
+function milliseconds(seconds: unknown): number {
+  const n = Number(seconds)
+  if (!(n > 0 && n <= 86400)) throw new Problem('--timeout is in seconds, up to a day.')
+  return n * 1000
 }
 
 function said(text: string): string {
