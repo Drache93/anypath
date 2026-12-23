@@ -219,3 +219,32 @@ test('ask: a question too long to carry its choices twice still goes, as text', 
   phone.say(choices[1])
   t.is(await asking, choices[1])
 })
+
+test('ask: a reply to an earlier question, or to it being too late, is not for this one', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  await ask(machine, person, 'Restart?', { choices: ['yes'], timeout: 50 })
+  await until(() => phone.got.length > 1)
+  const asking = ask(machine, person, 'Wipe it?', { choices: ['yes'], timeout: 5000 })
+  await until(() => phone.got.length > 2)
+  server.time += 5
+  phone.say('yes', undefined, phone.messages[1].id)
+  await until(() => phone.got.length > 3)
+  t.ok(/earlier question/.test(phone.got[3]))
+  phone.say('↩️ "server: Restart?…": yes')
+  await until(() => phone.got.length > 4)
+  t.is(phone.got[4], 'Please answer one of: yes')
+  phone.say('yes', undefined, phone.messages[2].id)
+  t.is(await asking, 'yes')
+})
+
+test('ask: asked again at once after it could not be sent, a tap still answers', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  await machine.open()
+  server.status = 500
+  await t.exception(ask(machine, person, 'Go?', { choices: ['yes'], timeout: 5000 }), /Not sent/)
+  server.status = 200
+  const asking = ask(machine, person, 'Go?', { choices: ['yes'], timeout: 5000 })
+  await until(() => phone.got.length > 0)
+  phone.say('yes', undefined, phone.messages[0].id)
+  t.is(await asking, 'yes')
+})

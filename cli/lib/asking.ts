@@ -76,7 +76,10 @@ export async function ask(
     if (got === null) {
       // Naming the question, so a phone can take its buttons away.
       const late = 'Too late to answer now: ' + text.slice(0, 200)
-      await machine.say(person, { text: late, answering: id })
+      // A reply to it is no answer to the next question either.
+      await machine.say(person, { text: late, answering: id }, (notice) => {
+        lock.write({ to: person.key, choices, answers, asked: [...asked, id, notice] })
+      })
       return null
     }
     lock.write({ to: person.key, choices, answers: [...answers, got.id], asked: [...asked, id] })
@@ -97,7 +100,7 @@ export function mayAnswer(home: Home, from: string, text: string): boolean {
   const lock: Lock = home.lock(NAME)
   const question: Question | null = lock.read()
   if (question === null || from !== question.to || !lock.held()) return false
-  return question.choices.length === 0 || pick(question.choices, text) !== null
+  return question.choices.length === 0 || pick(question.choices, answerIn(text)) !== null
 }
 
 // Whether a message, by its id, was the answer to a question.
@@ -180,12 +183,14 @@ class Answer {
     }
     // Naming the question, it was written after it, whatever the clocks say.
     const named = msg.answering === this._id
-    const text = this.choices.length === 0 ? free(msg) : pick(this.choices, msg.text)
+    const text = this.choices.length === 0 ? words(msg).trim() : pick(this.choices, words(msg))
     if (text === '' || text === null) {
       // `listen` says what it knows, if it's running.
-      if (this.machine.home.lock('listen').held()) return
+      // Not of a quoted choice that doesn't name the question: that's left to us.
+      const quoted = pick(this.choices, answerIn(msg.text)) !== null
+      if (!quoted && this.machine.home.lock('listen').held()) return
       this._say('Please answer one of: ' + this.choices.join(' / '))
-    } else if (this.before.asked.includes(msg.answering)) {
+    } else if (!named && this.before.asked.includes(msg.answering)) {
       // By a button left from it, say.
       this._say('That answers an earlier question, not my last one.')
     } else if (!named && msg.at <= this._asked) {
@@ -203,14 +208,14 @@ class Answer {
   }
 }
 
-// A reply may quote the question before its answer.
 function pick(choices: string[], text: string): string | null {
-  return choices.find((choice) => matches(choice, answerIn(text))) ?? null
+  return choices.find((choice) => matches(choice, text)) ?? null
 }
 
-// Whatever they wrote, without what it quotes if it's a reply.
-function free(msg: Incoming): string {
-  return (msg.answering === undefined ? msg.text : answerIn(msg.text)).trim()
+// What they wrote, without what it quotes if it's a reply: only one that names
+// what it answers, as a quote alone may be of an earlier question.
+function words(msg: Incoming): string {
+  return msg.answering === undefined ? msg.text : answerIn(msg.text)
 }
 
 // Choices as typed on the command line.
