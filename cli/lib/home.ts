@@ -20,6 +20,23 @@ export interface Person {
   at: number
 }
 
+// Someone's message, as `read` keeps it.
+export interface Heard {
+  id: string
+  key: string
+  // What they were linked by.
+  from: string
+  text: string
+  // When they wrote it, by their clock, but never later than it came (ms).
+  at: number
+}
+
+export interface ReadState {
+  inbox: PrivateNtfyState
+  // Not printed yet: they may answer a question that's still waiting.
+  held: Heard[]
+}
+
 export interface Config {
   // What this machine calls itself.
   name: string
@@ -98,11 +115,11 @@ export default class Home {
 
   // Where `read` stopped, or null if it never ran: from then on whoever
   // reads sees what `listen` has no word for.
-  read(): PrivateNtfyState | null {
+  readTo(): ReadState | null {
     return this._json('read.json')
   }
 
-  saveRead(state: PrivateNtfyState): void {
+  saveReadTo(state: ReadState): void {
     write(path.join(this.dir, 'read.json'), JSON.stringify(state))
   }
 

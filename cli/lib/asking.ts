@@ -16,6 +16,9 @@ interface Question {
 }
 
 const NAME = 'ask'
+// Answers remembered: more than anyone gives while a server still has the
+// first, so an old one never passes for something new.
+const KEEP = 1000
 
 // Ask someone and wait for their answer: the choice they picked, or what
 // they wrote if there are none. Null if none came in `timeout` ms. One
@@ -43,7 +46,7 @@ export async function ask(
         "This machine's clock is wrong, so it can't tell a new answer from an old one."
       )
     }
-    const answers = (lock.read()?.answers ?? []).slice(-20)
+    const answers = (lock.read()?.answers ?? []).slice(1 - KEEP)
     lock.write({ to: person.key, choices, answers })
 
     const answer = new Answer(machine, person, choices, answers)
@@ -68,12 +71,22 @@ export async function ask(
 
 // Whether a message is for a question waiting now, or already answered one.
 export function isAnswer(home: Home, msg: Incoming): boolean {
+  return mayAnswer(home, msg.from, msg.text) || answered(home, msg.id!)
+}
+
+// Whether a question is waiting now that this could answer. Once it isn't,
+// `answered` says if it did.
+export function mayAnswer(home: Home, from: string, text: string): boolean {
   const lock: Lock = home.lock(NAME)
   const question: Question | null = lock.read()
-  if (question === null) return false
-  if (question.answers.includes(msg.id!)) return true
-  if (msg.from !== question.to || !lock.held()) return false
-  return question.choices.length === 0 || pick(question.choices, msg.text) !== null
+  if (question === null || from !== question.to || !lock.held()) return false
+  return question.choices.length === 0 || pick(question.choices, text) !== null
+}
+
+// Whether a message, by its id, was the answer to a question.
+export function answered(home: Home, id: string): boolean {
+  const question: Question | null = home.lock(NAME).read()
+  return question !== null && question.answers.includes(id)
 }
 
 // The choices of the question waiting now for `key`, if there's one.

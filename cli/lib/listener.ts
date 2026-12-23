@@ -73,7 +73,7 @@ export default class Listener extends EventEmitter {
     if (word === undefined) {
       const choices = waiting(this.home, person.key)
       // Written to whoever uses `read`, not to us.
-      if (choices.length === 0 && this.home.read() !== null) return
+      if (choices.length === 0 && this.home.readTo() !== null) return
       const known = [...choices, ...this.words.map((w) => w.word)]
       return this._tell(person, 'I only know: ' + known.join(', '))
     }

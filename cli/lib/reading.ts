@@ -1,28 +1,18 @@
 import { parse } from 'anypath/ntfy'
-import { isAnswer } from './asking.ts'
+import { answered, mayAnswer } from './asking.ts'
 import Machine from './machine.ts'
 import Problem from './problem.ts'
 import { matches } from './words.ts'
 import type { Incoming } from 'anypath'
-import type { PrivateNtfyState } from 'anypath/ntfy/private'
 import type Home from './home.ts'
+import type { Heard, ReadState } from './home.ts'
 import type { Net } from './types.ts'
 
-// How far back the first read looks: longer than servers keep messages, unless
-// set up otherwise.
-const FIRST = 24 * 60 * 60
 // Nothing says when everything missed has come, so it has once nothing more
 // did for this long. What's later than that is there for the next read.
 const QUIET = 1000
-
-// A message to print.
-export interface Read {
-  // What they were linked by.
-  from: string
-  text: string
-  // When they wrote it, by their clock, but never later than now (ms).
-  at: number
-}
+// While waiting, how often to see if what's held can be printed.
+const LOOK = 1000
 
 export interface ReadOptions {
   // With nothing new, wait for the next message, for `timeout` ms if given.
@@ -34,34 +24,36 @@ export interface ReadOptions {
 
 // Hand `print` what the people this machine is linked with wrote since the
 // last read, if anything, and say whether there was. Left out: answers to
-// `ask`, and the words `listen` runs. It keeps its own place, apart from
-// theirs, and moves it only once `print` is done: stopped before that, the
-// same messages come again rather than never.
+// `ask`, and words `listen` is there to run. It keeps its own place, apart
+// from theirs, and moves it only once `print` is done: stopped before that,
+// the same messages come again rather than never.
 export async function read(
   home: Home,
   net: Net,
-  print: (messages: Read[]) => void,
+  print: (messages: Heard[]) => void,
   opts: ReadOptions = {}
 ): Promise<boolean> {
   const lock = home.lock('read')
   if (!lock.take()) throw new Problem('Already reading.')
-  const now = opts.now ?? Date.now
-  const state = start(home, now())
-  // From now on others leave to us what isn't theirs.
-  home.saveRead(state)
-  const machine = new Machine(home, net, { now, follow: true, state })
-  const unread = new Unread(machine)
+  const { quiet = QUIET, timeout = Infinity } = opts
+  const state = start(home)
+  // From now on `listen` leaves to us what it has no word for.
+  home.saveReadTo(state)
+  const machine = new Machine(home, net, { now: opts.now, follow: true, state: state.inbox })
+  const unread = new Unread(machine, state.held)
   try {
     await machine.open()
-    await unread.settled(opts.quiet ?? QUIET)
-    if (unread.messages.length === 0 && opts.wait) {
-      await unread.next(opts.timeout)
-      await unread.settled(opts.quiet ?? QUIET)
+    await unread.settled(quiet)
+    const until = Date.now() + timeout
+    let messages = unread.sort()
+    while (messages.length === 0 && opts.wait && Date.now() < until) {
+      const some = await unread.next(Math.min(LOOK, until - Date.now()))
+      if (some) await unread.settled(quiet)
+      messages = unread.sort()
     }
     // All at once, so nothing can come between and be passed over.
-    const { messages } = unread
     if (messages.length > 0) print(messages)
-    home.saveRead(machine.carrier.toJSON())
+    home.saveReadTo({ inbox: machine.carrier.toJSON(), held: unread.held })
     return messages.length > 0
   } finally {
     machine.close()
@@ -69,68 +61,81 @@ export async function read(
   }
 }
 
-// Where the last read stopped, or a day ago if there was none from this inbox.
-function start(home: Home, now: number): PrivateNtfyState {
+// Where the last read stopped, or everything the server still has if there
+// was none from this inbox.
+function start(home: Home): ReadState {
   const { origin, topic } = parse(home.config()!.inbox)
-  const saved = home.read()
-  if (saved?.ntfy[origin]?.topics[topic] !== undefined) return saved
-  const since = Math.floor(now / 1000) - FIRST
-  return { ntfy: { [origin]: { since, topics: { [topic]: since }, seen: [] } }, seen: [] }
+  const saved = home.readTo()
+  if (saved?.inbox.ntfy[origin]?.topics[topic] !== undefined) return saved
+  const ntfy = { [origin]: { since: 0, topics: { [topic]: 0 }, seen: [] } }
+  return { inbox: { ntfy, seen: [] }, held: saved?.held ?? [] }
 }
 
-// What came in for whoever reads, so far.
+// What came in and isn't printed yet.
 class Unread {
   machine: Machine
-  messages: Read[]
+  held: Heard[]
 
-  _onread: () => void
+  _onheard: () => void
 
-  constructor(machine: Machine) {
+  constructor(machine: Machine, held: Heard[]) {
     this.machine = machine
-    this.messages = []
+    this.held = held
 
-    this._onread = () => {}
+    this._onheard = () => {}
 
     machine.on('message', (msg: any) => this._hear(msg))
   }
 
   // Once nothing has come for `quiet` ms.
   async settled(quiet: number): Promise<void> {
-    let before
-    do {
-      before = this.messages.length
-      await new Promise((resolve) => setTimeout(resolve, quiet))
-    } while (this.messages.length > before)
+    while (await this.next(quiet));
   }
 
-  // Once something has come, or after `timeout` ms.
-  async next(timeout?: number): Promise<void> {
+  // Whether something came, within `timeout` ms.
+  async next(timeout: number): Promise<boolean> {
     let timer
-    await new Promise<void>((resolve) => {
-      this._onread = resolve
-      if (timeout !== undefined) timer = setTimeout(resolve, timeout)
+    const some = await new Promise<boolean>((resolve) => {
+      this._onheard = () => resolve(true)
+      timer = setTimeout(() => resolve(false), timeout)
     })
     clearTimeout(timer)
+    return some
+  }
+
+  // Take out what's to be printed. What may answer a question still waiting
+  // stays; what did, or what `listen` runs, goes.
+  sort(): Heard[] {
+    const { home } = this.machine
+    const words = home.lock('listen').held() ? Object.keys(home.words() ?? {}) : []
+    const print: Heard[] = []
+    const held: Heard[] = []
+    for (const msg of this.held) {
+      if (words.some((word) => matches(word, msg.text))) continue
+      // In this order, as the question may end between the two.
+      if (mayAnswer(home, msg.key, msg.text)) held.push(msg)
+      else if (!answered(home, msg.id)) print.push(msg)
+    }
+    this.held = held
+    return print
   }
 
   _hear(msg: Incoming): void {
-    const { home } = this.machine
+    const { home, now } = this.machine
     const person = home.person(msg.from)
     if (person === null) return
     if (msg.data !== undefined) {
-      home.moved(person, msg, this.machine.now())
+      home.moved(person, msg, now())
       return
     }
-    if (isAnswer(home, msg)) return
-    if (Object.keys(home.words() ?? {}).some((word) => matches(word, msg.text))) return
-    const at = Math.min(msg.at!, this.machine.now())
-    this.messages.push({ from: person.name, text: msg.text, at })
-    this._onread()
+    const at = Math.min(msg.at!, now())
+    this.held.push({ id: msg.id!, key: person.key, from: person.name, text: msg.text, at })
+    this._onheard()
   }
 }
 
 // A message as a line to print, with the rest of a longer one under it, set
 // in so that it can't pass for another.
-export function line({ from, text, at }: Read): string {
+export function line({ from, text, at }: Pick<Heard, 'from' | 'text' | 'at'>): string {
   return new Date(at).toISOString() + ' ' + from + ': ' + text.trim().replace(/\r\n|\r|\n/g, '\n  ')
 }

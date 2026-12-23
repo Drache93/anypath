@@ -42,7 +42,7 @@ test('read: what came since the last one, once', async (t) => {
   phone.say('two')
   await settle()
   server.time += 3600
-  t.alike((await reads()).sort(), ['phone: one', 'phone: two'])
+  t.alike(await reads(), ['phone: one', 'phone: two'])
   t.alike(await reads(), [])
 })
 
@@ -98,20 +98,70 @@ test('read: follows someone to a new address', async (t) => {
   t.is(person.name, 'phone')
 })
 
-test('read: leaves out answers to a question, and words that listen runs', async (t) => {
+test('read: leaves out answers, however many, but not what only came near', async (t) => {
   const { server, home, net, now, phone, reads } = await start(t)
-  write(path.join(home.dir, 'commands.json'), '{ "status": ["true"] }')
-  const machine = new Machine(home, net, { now, follow: true })
-  const asking = ask(machine, choose(home, undefined), 'Go?', { choices: ['yes'], timeout: 5000 })
-  await until(() => phone.got.length > 0)
-  server.time += 5
-  phone.say('yes')
-  t.is(await asking, 'yes')
-  machine.close()
-  phone.say('Status')
-  phone.say('yes, but later')
+  phone.say('do not deploy')
   await settle()
-  t.alike(await reads(), ['phone: yes, but later'])
+  server.time += 60
+  const machine = new Machine(home, net, { now, follow: true })
+  const person = choose(home, undefined)
+  const asking = ask(machine, person, 'What next?', { timeout: 5000 })
+  await until(() => phone.got.length > 0)
+  t.alike(await reads(), [], 'it might be the answer')
+  // Someone waiting hears it once the question is over.
+  const waiting = reads({ wait: true, timeout: 5000 })
+  server.time += 5
+  phone.say('test it')
+  t.is(await asking, 'test it')
+  t.alike(await waiting, ['phone: do not deploy'])
+
+  for (let i = 0; i < 25; i++) {
+    const before = phone.got.length
+    const next = ask(machine, person, 'Go?', { choices: ['yes'], timeout: 5000 })
+    await until(() => phone.got.length > before)
+    server.time += 5
+    phone.say('yes')
+    t.is(await next, 'yes')
+  }
+  machine.close()
+  t.alike(await reads(), [])
+})
+
+test('read: a word goes to listen while it runs, and is printed otherwise', async (t) => {
+  const { home, phone, reads } = await start(t)
+  write(path.join(home.dir, 'commands.json'), '{ "status": ["true"] }')
+  const listening = home.lock('listen')
+  listening.take()
+  phone.say('Status')
+  await settle()
+  t.alike(await reads(), [])
+  listening.release()
+  phone.say('status')
+  await settle()
+  t.alike(await reads(), ['phone: status'])
+})
+
+test('read: a clock that was wrong the first time loses nothing', async (t) => {
+  const { server, now, phone, reads } = await start(t)
+  phone.say('early')
+  await settle()
+  server.time += 60
+  t.alike(await reads({ now: () => now() + 48 * 3600_000 }), ['phone: early'])
+  server.time += 60
+  phone.say('later')
+  await settle()
+  t.alike(await reads(), ['phone: later'])
+})
+
+test('read: still waiting after the connection dropped', async (t) => {
+  const { server, phone, reads } = await start(t)
+  const before = server.sockets.length
+  const waiting = reads({ wait: true })
+  await until(() => server.sockets.length > before)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  server.sockets.at(-1)!.destroy()
+  phone.say('while it was away')
+  t.alike(await waiting, ['phone: while it was away'])
 })
 
 test('listen says nothing about what it does not know once someone reads', async (t) => {

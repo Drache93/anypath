@@ -1,4 +1,6 @@
 #!/usr/bin/env bare
+import b4a from 'b4a'
+import fs from 'bare-fs'
 import os from 'bare-os'
 import path from 'bare-path'
 import process from 'bare-process'
@@ -122,10 +124,12 @@ const main = command(
           home,
           new Internet(server, token),
           (messages) => {
-            for (const m of messages) {
+            const lines = messages.map((m) => {
+              const { from, text } = m
               const at = new Date(m.at).toISOString()
-              console.log(flags.json ? JSON.stringify({ ...m, at }) : line(m))
-            }
+              return (flags.json ? JSON.stringify({ from, text, at }) : line(m)) + '\n'
+            })
+            out(lines.join(''))
           },
           { wait: flags.wait, timeout }
         )
@@ -183,6 +187,16 @@ else {
 function spaced(argv: string[]): string[] {
   const i = argv.indexOf('--')
   return i === -1 ? argv : [...argv.slice(0, i), ' ' + argv.slice(i + 1).join(' ')]
+}
+
+// Print, or fail if it can't be, where console.log would say nothing.
+function out(text: string): void {
+  const data = b4a.from(text)
+  try {
+    for (let i = 0; i < data.byteLength;) i += fs.writeSync(1, data.subarray(i))
+  } catch (err: any) {
+    throw new Problem("Can't print: " + err.message)
+  }
 }
 
 function milliseconds(seconds: unknown): number {
