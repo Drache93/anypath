@@ -1,5 +1,5 @@
 import type EventEmitter from 'bare-events'
-import type { Carrier } from 'anypath'
+import type { Carrier, Outgoing } from 'anypath'
 import type { InboxState } from './home.ts'
 
 export interface OverOptions {
@@ -25,7 +25,7 @@ export interface Over extends EventEmitter {
   // How far their clock is ahead of ours (ms), 0 if they don't say.
   skew(): Promise<number>
   // Whether a message to `key` fits in one.
-  fits(key: string, text: string, choices?: string[]): boolean
+  fits(key: string, text: string, beside?: Pick<Outgoing, 'choices' | 'source'>): boolean
   // Why a message failed, in words.
   why(reason: string): string
   // How far the inbox was read, to go on from.

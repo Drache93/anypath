@@ -1,6 +1,7 @@
 import { withChoices } from 'anypath/choices'
 import { answer as answerIn } from 'anypath/replies'
-import { APART } from './machine.ts'
+import { sourceOf } from 'anypath/source'
+import { APART, from } from './machine.ts'
 import Problem from './problem.ts'
 import { matches, tidy } from './words.ts'
 import type { Incoming } from 'anypath'
@@ -33,7 +34,7 @@ export async function ask(
   machine: Machine,
   person: Person,
   text: string,
-  opts: { choices?: string[]; timeout: number }
+  opts: { choices?: string[]; source?: string; timeout: number }
 ): Promise<string | null> {
   const { home } = machine
   const choices = opts.choices ?? []
@@ -65,14 +66,18 @@ export async function ask(
 
     const answer = new Answer(machine, person, choices, {
       before: { answers, asked: before },
-      note
+      note,
+      source: opts.source
     })
-    const question = choices.length === 0 ? text : withChoices(text, choices)
+    const asks = choices.length === 0 ? text : withChoices(text, choices)
+    const question = from(opts.source, asks)
     // The choices go beside the text too, for a phone to show as buttons, if
     // there's room for both.
-    const beside = machine.over.fits(person.key, question, choices) ? { choices } : {}
+    const { over } = machine
+    const fits = over.fits(person.key, question.text, { source: opts.source, choices })
+    const beside = fits ? { choices } : {}
     let id = ''
-    const failed = await machine.say(person, { text: question, ...beside }, (given) => {
+    const failed = await machine.say(person, { ...question, ...beside }, (given) => {
       id = given
       note(id)
     })
@@ -86,7 +91,7 @@ export async function ask(
       // Naming the question, so a phone can take its buttons away.
       const late = 'Too late to answer now: ' + text.slice(0, 200)
       // A reply to it is no answer to the next question either.
-      await machine.say(person, { text: late, answering: id }, note)
+      await machine.say(person, { ...from(opts.source, late), answering: id }, note)
       return null
     }
     lock.write({ to: person.key, choices, answers: [...answers, got.id], asked })
@@ -138,6 +143,8 @@ class Answer {
   before: { answers: string[]; asked: string[] }
   // Told the id of each thing said of this question, as it goes.
   note: (id: string) => void
+  // What on this machine asks.
+  source: string | undefined
 
   // The question's own id, once it has gone out.
   _id: string
@@ -152,13 +159,14 @@ class Answer {
     machine: Machine,
     person: Person,
     choices: string[],
-    opts: Pick<Answer, 'before' | 'note'>
+    opts: Pick<Answer, 'before' | 'note' | 'source'>
   ) {
     this.machine = machine
     this.person = person
     this.choices = choices
     this.before = opts.before
     this.note = opts.note
+    this.source = opts.source
 
     this._id = ''
     this._asked = null
@@ -219,7 +227,7 @@ class Answer {
   }
 
   _say(text: string): void {
-    this.machine.say(this.person, { text }, this.note)
+    this.machine.say(this.person, from(this.source, text), this.note)
   }
 }
 
@@ -237,5 +245,13 @@ function words(msg: Incoming): string {
 export function readChoices(choices: string[]): string[] {
   const tidied = choices.map(tidy)
   if (tidied.includes('')) throw new Problem('A choice needs a word.')
+  return tidied
+}
+
+// What a message is from, as typed on the command line.
+export function readSource(source: string | undefined): string | undefined {
+  if (source === undefined) return undefined
+  const tidied = sourceOf(tidy(source))
+  if (tidied === null) throw new Problem('--from is a few words, up to 40 letters.')
   return tidied
 }

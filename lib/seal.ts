@@ -3,6 +3,7 @@ import * as pure from 'nostr-tools/pure'
 import * as nip44 from 'nostr-tools/nip44'
 import * as nip59 from 'nostr-tools/nip59'
 import { choicesOf } from './choices.ts'
+import { sourceOf } from './source.ts'
 import type { Event } from 'nostr-tools/pure'
 import type { Data } from './types.ts'
 
@@ -13,6 +14,8 @@ const WRAP = 1059
 export const DATA = 30078
 // The answers a question takes, as a tag of ours: chat clients pass it over.
 const CHOICES = 'choices'
+// What on the sender's end it's from, a tag of ours too.
+const SOURCE = 'source'
 
 // What was sealed, once opened: who signed it, when they say they wrote it
 // (seconds), and its id, the same however often and whichever way it comes.
@@ -24,6 +27,7 @@ export interface Note {
   data?: Data
   answering?: string
   choices?: string[]
+  source?: string
 }
 
 // What's said in a message: see `Outgoing` in lib/types.ts.
@@ -32,6 +36,7 @@ export interface Said {
   data?: Data
   answering?: string
   choices?: string[]
+  source?: string
 }
 
 // A message only `to` can read, signed by `secret` (a NIP-59 seal around a
@@ -53,23 +58,26 @@ export function compose(secret: Uint8Array, to: string, out: Said, at?: number) 
 }
 
 // What goes beside a message's text: who it's for, what it answers, as NIP-17
-// says it (only an event's id will do), and the answers it takes.
-function tagsOf(to: string, { answering, choices }: Said): string[][] {
+// says it (only an event's id will do), the answers it takes, and what it's from.
+function tagsOf(to: string, { answering, choices, source }: Said): string[][] {
   const tags = [['p', to]]
   if (isId(answering)) tags.push(['e', answering])
   if (choicesOf(choices) !== null) tags.push([CHOICES, ...choices!])
+  if (sourceOf(source) !== null) tags.push([SOURCE, source!])
   return tags
 }
 
 // The same read back. Tags may be anything.
-export function besideOf(tags: unknown): { answering?: string; choices?: string[] } {
+export function besideOf(tags: unknown): Omit<Said, 'text' | 'data'> {
   if (!Array.isArray(tags)) return {}
   const answering = answeringOf(tags)
-  const tag = tags.find((t) => Array.isArray(t) && t[0] === CHOICES)
-  const choices = tag === undefined ? null : choicesOf(tag.slice(1))
+  const named = (name: string) => tags.find((t) => Array.isArray(t) && t[0] === name)
+  const choices = choicesOf(named(CHOICES)?.slice(1))
+  const source = sourceOf(named(SOURCE)?.[1])
   return {
     ...(answering === null ? {} : { answering }),
-    ...(choices === null ? {} : { choices })
+    ...(choices === null ? {} : { choices }),
+    ...(source === null ? {} : { source })
   }
 }
 

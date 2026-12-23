@@ -30,6 +30,7 @@ Don't relitigate these without the user.
 14. **What a message answers goes beside its text, never instead.** LoRa has replies of its own; Nostr and the log name the message (`answering`), and the text quotes it too, so older readers, other clients and IRC still say what's answered. The library writes and reads both forms; matching one to a message and drawing it is the app's.
 15. **A mention is only text, written as the network it goes over writes one.** `@!node`, `@[name]` or `@nick`: no field beside it, so stock apps, bridges and anyone who writes the same are read alike. Who is meant, picking them and drawing it is the app's.
 16. **A question's answers go beside its text too, never instead** (`lib/choices.ts`). Nostr and private ntfy carry them (`choices`, a tag of ours that chat clients pass over) and the text lists them for everyone else. All or none: up to 8 short ones a button can show whole, as what's on a button is exactly what's sent back. Whoever answers names the question (`answering`), so a button tapped late can't answer a newer one. Drawing them, and when to take them away, is the app's.
+17. **What a message is from goes beside its text too, never instead** (`lib/source.ts`): `source`, a few words such as a program's name, for an end that sends for several things. It's still one end with one key: a source is only its sender's word, never someone of its own to trust, reach or answer apart.
 
 ## Layout
 
@@ -56,6 +57,8 @@ Don't relitigate these without the user.
 | `lib/push.ts`         | Web Push: encrypting to a device (RFC 8291), VAPID, sending                                                           |
 | `lib/replies.ts`      | Replies and reactions as text: written, and read back                                                                 |
 | `lib/choices.ts`      | A question's answers: which can be buttons, and the line that says them in the text                                   |
+| `lib/source.ts`       | What on its sender's end a message is from, and that said in the text                                                 |
+| `lib/label.ts`        | Whether a few words can be shown whole: a choice, a source                                                            |
 | `lib/mentions.ts`     | Mentions in the text, written as each path has them, and read back                                                    |
 | `lib/keys.ts`         | A key pair, and a key short enough to compare                                                                         |
 | `cli/`                | The `anypath` command for machines with no screen, its own package: the only part here that opens sockets             |

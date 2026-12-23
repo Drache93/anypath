@@ -6,7 +6,7 @@ import path from 'bare-path'
 import process from 'bare-process'
 import { arg, command, flag, footer, header, summary } from 'paparam'
 import { shortKey } from 'anypath/keys'
-import { ask, readChoices } from './lib/asking.ts'
+import { ask, readChoices, readSource } from './lib/asking.ts'
 import Home from './lib/home.ts'
 import { choose, link, setUp, show } from './lib/link.ts'
 import Listener from './lib/listener.ts'
@@ -71,12 +71,14 @@ const main = command(
     summary('Send a message'),
     arg('<text>', 'what to say'),
     flag('--to [name]', 'who to, if linked with more than one'),
+    flag('--from [name]', "what on this machine it's from, like a program or a job"),
     flag(DIR, DIR_HELP),
     ({ args, flags }) =>
       go(async () => {
         const home = open(flags)
         const person = choose(home, flags.to)
-        const failed = await machine(home, false).send(person, said(args.text))
+        const source = readSource(flags.from)
+        const failed = await machine(home, false).send(person, said(args.text), source)
         if (failed !== null) throw new Problem('Not sent: ' + failed)
       })
   ),
@@ -88,6 +90,7 @@ const main = command(
     flag('--choice|-c [word]', 'an answer to accept, once for each').multiple(),
     flag('--timeout [seconds]', 'how long to wait (default: 600)'),
     flag('--to [name]', 'who to, if linked with more than one'),
+    flag('--from [name]', "what on this machine it's from, like a program or a job"),
     flag(DIR, DIR_HELP),
     ({ args, flags }) =>
       go(async () => {
@@ -97,6 +100,7 @@ const main = command(
         const timeout = milliseconds(flags.timeout ?? 600)
         const answer = await ask(machine(home, true), person, said(args.text), {
           choices,
+          source: readSource(flags.from),
           timeout
         })
         if (answer === null) {

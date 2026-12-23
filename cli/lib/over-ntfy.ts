@@ -1,5 +1,6 @@
 import EventEmitter from 'bare-events'
 import PrivateNtfyCarrier from 'anypath/ntfy/private'
+import type { Outgoing } from 'anypath'
 import type { PrivateNtfyState } from 'anypath/ntfy/private'
 import type { InboxState, NtfyConfig } from './home.ts'
 import type Home from './home.ts'
@@ -65,8 +66,8 @@ export default class OverNtfy extends EventEmitter implements Over {
     return Promise.resolve(this.carrier.skew(this.where))
   }
 
-  fits(key: string, text: string, choices?: string[]): boolean {
-    return this.carrier.fits(key, text, choices)
+  fits(key: string, text: string, beside: Pick<Outgoing, 'choices' | 'source'> = {}): boolean {
+    return this.carrier.fits(key, text, beside)
   }
 
   why(reason: string): string {

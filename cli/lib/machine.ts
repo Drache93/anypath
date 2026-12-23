@@ -1,4 +1,5 @@
 import EventEmitter from 'bare-events'
+import { withSource } from 'anypath/source'
 import OverNostr from './over-nostr.ts'
 import OverNtfy from './over-ntfy.ts'
 import Problem from './problem.ts'
@@ -78,15 +79,15 @@ export default class Machine extends EventEmitter {
   }
 
   // Null once the server has it, else why not, in words.
-  send(person: Person, text: string): Promise<string | null> {
-    return this.say(person, { text })
+  send(person: Person, text: string, source?: string): Promise<string | null> {
+    return this.say(person, from(source, text))
   }
 
   // The same, with what goes beside the text. `going` is given the id they get
   // it by as it goes, before anyone has said it's there.
   async say(
     person: Person,
-    out: Pick<Outgoing, 'text' | 'answering' | 'choices'>,
+    out: Pick<Outgoing, 'text' | 'answering' | 'choices' | 'source'>,
     going: (id: string) => void = () => {}
   ): Promise<string | null> {
     try {
@@ -96,7 +97,11 @@ export default class Machine extends EventEmitter {
     }
     const { carrier } = this.over
     const peer = { channel: false, addresses: { [carrier.name]: [person.key] } }
-    const sent = carrier.send(peer, { ...out, written: this.now() })
+    // The text starts with the source, so with no room for it beside that too,
+    // it's left out.
+    const room = out.source === undefined || this.over.fits(person.key, out.text, out)
+    const beside = room ? {} : { source: undefined }
+    const sent = carrier.send(peer, { ...out, ...beside, written: this.now() })
     if (sent.ref !== undefined) going(sent.ref)
     if (sent.state === 'sending') {
       await new Promise<void>((resolve) => {
@@ -166,4 +171,9 @@ export default class Machine extends EventEmitter {
       this.over.on('reading', onreading)
     })
   }
+}
+
+// A message, saying what on this machine it's from if that was given.
+export function from(source: string | undefined, text: string): Pick<Outgoing, 'text' | 'source'> {
+  return source === undefined ? { text } : { text: withSource(text, source), source }
 }

@@ -1,6 +1,6 @@
 import test from 'brittle'
 import path from 'bare-path'
-import { ask } from '../lib/asking.ts'
+import { ask, readSource } from '../lib/asking.ts'
 import { choose } from '../lib/link.ts'
 import Machine from '../lib/machine.ts'
 import write from '../lib/write.ts'
@@ -249,6 +249,31 @@ test('ask: asked again at once after it could not be sent, a tap still answers',
   t.is(await asking, 'yes')
 })
 
+test('send and ask: say what on this machine it is from', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  t.is(await machine.send(person, 'All tests pass', readSource(' build  status ')), null)
+  const opts = { choices: ['yes', 'no'], source: 'backup', timeout: 5000 }
+  const asking = ask(machine, person, 'Again?', opts)
+  await until(() => phone.got.length > 1)
+  t.alike(phone.got, ['build status: All tests pass', 'backup: Again?\n\nAnswer: yes / no'])
+  t.alike(
+    phone.messages.map((m: any) => [m.source, m.choices]),
+    [
+      ['build status', undefined],
+      ['backup', ['yes', 'no']]
+    ]
+  )
+  server.time += 5
+  phone.say('what?')
+  await until(() => phone.got.length > 2)
+  t.is(phone.got[2], 'backup: Please answer one of: yes / no')
+  phone.say('yes')
+  t.is(await asking, 'yes')
+  t.is(readSource(undefined), undefined)
+  t.exception(() => readSource('x'.repeat(41)), /up to 40/)
+  t.exception(() => readSource(' '), /few words/)
+})
+
 test('ask: a reply to what was said of an earlier question is not for this one', async (t) => {
   const { server, phone, machine, person } = await start(t)
   const first = ask(machine, person, 'Restart?', { choices: ['yes'], timeout: 500 })
@@ -265,4 +290,14 @@ test('ask: a reply to what was said of an earlier question is not for this one',
   phone.say('yes', undefined, phone.messages[1].id)
   t.is(await second, null)
   t.ok(phone.got.some((text) => /earlier question/.test(text)))
+})
+
+test('send: with no room to say what it is from beside the text, only the text does', async (t) => {
+  const { phone, machine, person } = await start(t)
+  const prefix = 'backup: '
+  const fits = machine.cut(person, prefix + 'x'.repeat(3000))
+  t.is(await machine.send(person, fits.slice(prefix.length), 'backup'), null)
+  await until(() => phone.got.length > 0)
+  t.is(phone.got[0], fits)
+  t.absent('source' in phone.messages[0])
 })
