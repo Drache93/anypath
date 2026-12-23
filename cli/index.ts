@@ -153,7 +153,9 @@ const main = command(
           )
         }
         const words = parseWords(json, file)
-        if (!home.lock('listen').take()) throw new Problem('Already listening.')
+        const lock = home.lock('listen')
+        if (!lock.take()) throw new Problem('Already listening.')
+        lock.write(words.map((w) => w.word))
 
         const log = (text: any) => console.log(new Date().toISOString() + ' ' + text)
         const me = machine(home, true, home.heard())

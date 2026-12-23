@@ -36,7 +36,7 @@ test('a connection gone silent is let go, one that talks is not', async (t) => {
   const server = new ws.Server({ port: 0, host: '127.0.0.1' }, (socket: any) => {
     let left = 6
     const timer = setInterval(() => {
-      if (left-- > 0) socket.write('{"event":"keepalive"}')
+      if (left-- > 0) socket.ping()
       else clearInterval(timer)
     }, 50)
     socket.on('error', () => {})
@@ -50,7 +50,7 @@ test('a connection gone silent is let go, one that talks is not', async (t) => {
   net.on('problem', (text) => (problem = text))
   const socket = net.open(url.replace('http', 'ws') + '/up/ws')
   let heard = 0
-  socket.on('data', () => heard++)
+  socket.on('ping', () => heard++)
   await new Promise<void>((resolve) => socket.on('close', () => resolve()))
   t.is(heard, 6)
   t.is(problem, 'the server went silent')

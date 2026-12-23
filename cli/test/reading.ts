@@ -1,12 +1,10 @@
 import test from 'brittle'
-import path from 'bare-path'
 import { ask } from '../lib/asking.ts'
 import { choose } from '../lib/link.ts'
 import Listener from '../lib/listener.ts'
 import Machine from '../lib/machine.ts'
 import { line, read } from '../lib/reading.ts'
 import { parseWords } from '../lib/words.ts'
-import write from '../lib/write.ts'
 import { Phone, SERVER, setup, settle, until } from './fake.ts'
 import type { ReadOptions } from '../lib/reading.ts'
 
@@ -129,9 +127,9 @@ test('read: leaves out answers, however many, but not what only came near', asyn
 
 test('read: a word goes to listen while it runs, and is printed otherwise', async (t) => {
   const { home, phone, reads } = await start(t)
-  write(path.join(home.dir, 'commands.json'), '{ "status": ["true"] }')
   const listening = home.lock('listen')
   listening.take()
+  listening.write(['status'])
   phone.say('Status')
   await settle()
   t.alike(await reads(), [])
@@ -151,6 +149,19 @@ test('read: a clock that was wrong the first time loses nothing', async (t) => {
   phone.say('later')
   await settle()
   t.alike(await reads(), ['phone: later'])
+})
+
+test('read: nothing from someone forgotten while it was held back', async (t) => {
+  const { home, phone, reads } = await start(t)
+  const asking = home.lock('ask')
+  asking.take()
+  asking.write({ to: phone.key, choices: [], answers: [] })
+  phone.say('hm')
+  await settle()
+  t.alike(await reads(), [])
+  asking.release()
+  home.forget(phone.key)
+  t.alike(await reads(), [])
 })
 
 test('read: still waiting after the connection dropped', async (t) => {

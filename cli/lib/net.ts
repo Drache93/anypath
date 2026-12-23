@@ -6,7 +6,7 @@ import type { Post } from 'anypath/push'
 import type { Net } from './types.ts'
 
 const TIMEOUT = 30_000
-// ntfy says it's still there every 45 seconds, unless set up otherwise. A
+// ntfy pings every 45 seconds, unless set up otherwise. A
 // connection silent for this long is taken for lost: after a computer slept, or
 // a router forgot it, nothing says so.
 const SILENT = 150_000
@@ -40,10 +40,12 @@ export default class Internet extends EventEmitter implements Net {
     socket.on('error', (err: Error) => this.emit('problem', err.message))
     const lost = () => socket.destroy(new Error('the server went silent'))
     let timer = setTimeout(lost, this.silent)
-    socket.on('data', () => {
+    const alive = () => {
       clearTimeout(timer)
       timer = setTimeout(lost, this.silent)
-    })
+    }
+    socket.on('data', alive)
+    socket.on('ping', alive)
     socket.on('close', () => clearTimeout(timer))
     return socket
   }

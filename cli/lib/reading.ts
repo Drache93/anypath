@@ -1,8 +1,8 @@
 import { parse } from 'anypath/ntfy'
 import { answered, mayAnswer } from './asking.ts'
+import { listensFor } from './listener.ts'
 import Machine from './machine.ts'
 import Problem from './problem.ts'
-import { matches } from './words.ts'
 import type { Incoming } from 'anypath'
 import type Home from './home.ts'
 import type { Heard, ReadState } from './home.ts'
@@ -35,7 +35,7 @@ export async function read(
 ): Promise<boolean> {
   const lock = home.lock('read')
   if (!lock.take()) throw new Problem('Already reading.')
-  const { quiet = QUIET, timeout = Infinity } = opts
+  const quiet = opts.quiet ?? QUIET
   const state = start(home)
   // From now on `listen` leaves to us what it has no word for.
   home.saveReadTo(state)
@@ -44,11 +44,12 @@ export async function read(
   try {
     await machine.open()
     await unread.settled(quiet)
-    const until = Date.now() + timeout
+    let left = opts.timeout ?? Infinity
     let messages = unread.sort()
-    while (messages.length === 0 && opts.wait && Date.now() < until) {
-      const some = await unread.next(Math.min(LOOK, until - Date.now()))
-      if (some) await unread.settled(quiet)
+    while (messages.length === 0 && opts.wait && left > 0) {
+      const look = Math.min(LOOK, left)
+      left -= look
+      if (await unread.next(look)) await unread.settled(quiet)
       messages = unread.sort()
     }
     // All at once, so nothing can come between and be passed over.
@@ -107,11 +108,12 @@ class Unread {
   // stays; what did, or what `listen` runs, goes.
   sort(): Heard[] {
     const { home } = this.machine
-    const words = home.lock('listen').held() ? Object.keys(home.words() ?? {}) : []
     const print: Heard[] = []
     const held: Heard[] = []
     for (const msg of this.held) {
-      if (words.some((word) => matches(word, msg.text))) continue
+      // Forgotten since.
+      if (home.person(msg.key) === null) continue
+      if (listensFor(home, msg.text)) continue
       // In this order, as the question may end between the two.
       if (mayAnswer(home, msg.key, msg.text)) held.push(msg)
       else if (!answered(home, msg.id)) print.push(msg)

@@ -14,6 +14,14 @@ const STALE = 5 * 60_000
 // "I only know…" and the like, at most this often for each person.
 const QUIET = 60_000
 
+// Whether `listen` is running and has this word, going by the words it
+// started with.
+export function listensFor(home: Home, text: string): boolean {
+  const lock = home.lock('listen')
+  const words: string[] = lock.read() ?? []
+  return words.some((word) => matches(word, text)) && lock.held()
+}
+
 // Runs what the people this machine is linked with ask for by word, one at a
 // time, and answers with what it said.
 //
