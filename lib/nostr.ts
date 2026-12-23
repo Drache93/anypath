@@ -358,7 +358,18 @@ export default class NostrCarrier extends EventEmitter {
     const data = out.data ?? null
     return nip59.createRumor(
       data === null
-        ? { kind: 14, content: said(out), tags: [['p', to]], ...dated(out.written) }
+        ? {
+            kind: 14,
+            content: said(out),
+            // What it answers, as NIP-17 says it: only an event's id will do.
+            tags: isId(out.answering)
+              ? [
+                  ['p', to],
+                  ['e', out.answering]
+                ]
+              : [['p', to]],
+            ...dated(out.written)
+          }
         : { kind: DATA, content: data.body, tags: [['d', data.type]], ...dated(out.written) },
       this._secret
     )
@@ -638,7 +649,12 @@ export default class NostrCarrier extends EventEmitter {
       const data = { type, body: rumor.content }
       this.emit('message', { ...came, text: '', data })
     } else {
-      this.emit('message', { ...came, text: rumor.content })
+      const answering = answeringOf(rumor.tags)
+      this.emit('message', {
+        ...came,
+        text: rumor.content,
+        ...(answering === null ? {} : { answering })
+      })
     }
     this.emit('update')
   }
@@ -685,6 +701,19 @@ function isWrap(event: any, to: string): event is Event {
     Array.isArray(event.tags) &&
     event.tags.some((t: unknown) => Array.isArray(t) && t[0] === 'p' && t[1] === to)
   )
+}
+
+function isId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
+}
+
+// The message a rumor says it answers. Its tags may be anything. Some clients
+// name the whole thread too: the one marked as answered, else the last.
+function answeringOf(tags: unknown): string | null {
+  if (!Array.isArray(tags)) return null
+  const named = tags.filter((t) => Array.isArray(t) && t[0] === 'e' && isId(t[1]))
+  const tag = named.find((t) => t[3] === 'reply') ?? named.at(-1)
+  return tag === undefined ? null : tag[1]
 }
 
 function firstPage(id: string): Page {

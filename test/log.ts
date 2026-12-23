@@ -1,5 +1,6 @@
 import test from 'brittle'
 import b4a from 'b4a'
+import c from 'compact-encoding'
 import EventEmitter from 'bare-events'
 import Corestore from 'corestore'
 import NoiseSecretStream from '@hyperswarm/secret-stream'
@@ -712,4 +713,75 @@ test('data goes instead of a line, not beside one', async (t) => {
   t.is(msg.text, '')
   t.alike(msg.data, { type: 't', body: 'x' })
   hangUp()
+})
+
+test('a message names the one it answers, by the name both ends have for it', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  const hangUp = await connect(a, b)
+  const arrived: Promise<Incoming> = next(b.carrier, 'message')
+  const delivered: Promise<Sent> = next(a.carrier, 'sent', (s) => s.state === 'delivered')
+  a.carrier.send(to('b'), { text: 'on the bus?' })
+  const asked = await arrived
+  t.is((await delivered).ref, asked.id, 'the sender learns its name')
+  t.absent('answering' in asked)
+
+  const answer: Promise<Incoming> = next(a.carrier, 'message')
+  b.carrier.send(to('a'), { text: 'yes', answering: asked.id })
+  const yes = await answer
+  t.is(yes.text, 'yes')
+  t.is(yes.answering, asked.id)
+
+  const long: Promise<Incoming> = next(a.carrier, 'message')
+  b.carrier.send(to('a'), { text: 'hm', answering: 'x'.repeat(97) })
+  t.absent('answering' in (await long), 'no name is that long')
+  hangUp()
+})
+
+test('after a restart, a message still waiting says its name once delivered', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  a.carrier.send(to('b'), { text: 'at the gate' })
+  await next(a.carrier, 'update')
+  const { key } = await a.carrier.mine('b')
+  const state = a.carrier.toJSON()
+  t.alike(state.sent.b.length, 1)
+  const [index] = state.sent.b[0]
+  await a.carrier.close()
+
+  const again = {
+    ...a,
+    carrier: new LogCarrier(a.store, b4a.alloc(32, 'a'), { name: 'p2p', state })
+  }
+  again.carrier.follow('b', { logs: [await b.carrier.mine('a')], devices: [b.key] })
+  await again.carrier.ready()
+  const delivered: Promise<Sent> = next(again.carrier, 'sent', (s) => s.state === 'delivered')
+  const hangUp = await connect(again, b)
+  t.is((await delivered).ref, key + ':' + index)
+  hangUp()
+  await again.carrier.close()
+})
+
+test('a reader from before a message named another still reads its words', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  a.carrier.send(to('b'), { text: 'yes', answering: 'c'.repeat(64) })
+  const { key, encryption } = await a.carrier.mine('b')
+  const core = a.store.get({
+    key: b4a.from(key, 'hex'),
+    encryption: { key: b4a.from(encryption, 'hex') }
+  } as never)
+  const block = await core.get(0)
+  // As it was read then: what comes after is left alone.
+  const state = { buffer: block, start: 0, end: block.byteLength }
+  c.uint.decode(state)
+  t.is(c.string.decode(state), 'yes')
+  c.string.decode(state)
+  t.is(c.uint.decode(state), 0, 'no logs read')
+  t.is(c.string.decode(state), '', 'not data')
+  t.is(c.string.decode(state), '')
+  await core.close()
 })

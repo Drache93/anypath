@@ -816,6 +816,67 @@ test('a copy to a relay they may not read reaches them there, and never counts a
   t.is(home.events.length, 2)
 })
 
+test('a message names the one it answers, as chat clients do', async (t) => {
+  const { c, me, relay, carrier } = await setup()
+  const ana = keys()
+  const to = peer({ nostr: [ana.pub] })
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+  relay.inject(nip17.wrapEvent(ana.secret, { publicKey: me.pub }, 'coming?') as any)
+  await settle()
+  t.absent('answering' in got[0])
+
+  const out = { text: 'yes', answering: got[0].id, written: c.now() }
+  const sent = carrier.send(to, out)
+  t.is(sent.ref, carrier.ref(to, out), 'the same id, said before it is sent')
+  const [, wrap] = relay.frames('EVENT').at(-1) as [string, any]
+  const rumor = nip17.unwrapEvent(wrap, ana.secret)
+  t.is(rumor.content, 'yes')
+  t.alike(rumor.tags, [
+    ['p', ana.pub],
+    ['e', got[0].id]
+  ])
+
+  carrier.send(to, { text: 'yes', answering: 'a log:3' })
+  const [, other] = relay.frames('EVENT').at(-1) as [string, any]
+  t.alike(nip17.unwrapEvent(other, ana.secret).tags, [['p', ana.pub]], 'only an event is named')
+})
+
+test('what a message says it answers is read, whatever its tags hold', async (t) => {
+  const { me, relay, carrier } = await setup()
+  const ana = keys()
+  const id = 'a'.repeat(64)
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+  for (const tags of [
+    [
+      ['e', 'b'.repeat(64), '', 'root'],
+      ['e', id, 'wss://relay', 'reply'],
+      ['e', 'c'.repeat(64), '', 'mention']
+    ],
+    [
+      ['e', 'b'.repeat(64)],
+      ['e', id]
+    ],
+    [null, 'e', ['e'], ['e', 7]],
+    'e'
+  ]) {
+    const rumor = { ...nip59.createRumor({ kind: 14, content: 'hi', tags: [] }, ana.secret), tags }
+    const seal = nip59.createSeal(rumor as any, ana.secret, me.pub)
+    relay.inject(nip59.createWrap(seal, me.pub) as any)
+  }
+  await settle()
+  t.alike(
+    got.map((m) => [m.text, m.answering]),
+    [
+      ['hi', id],
+      ['hi', id],
+      ['hi', undefined],
+      ['hi', undefined]
+    ]
+  )
+})
+
 test('says when a message was signed, uncut, and that it was held for us', async (t) => {
   const { c, me, relay, carrier } = await setup({ known: () => true })
   const got: any[] = []
