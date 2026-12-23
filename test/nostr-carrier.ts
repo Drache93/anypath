@@ -1090,3 +1090,28 @@ test('a question goes with the answers it takes, and only ones fit for buttons',
     [['yes', 'no'], undefined, undefined]
   )
 })
+
+test('a message says what it is from, and only words fit to show', async (t) => {
+  const { me, relay, carrier } = await setup()
+  const ana = keys()
+  carrier.send(peer({ nostr: [ana.pub] }), { text: 'build: ok', source: 'build' })
+  const [, wrap] = relay.frames('EVENT').at(-1) as [string, any]
+  const tags = [
+    ['p', ana.pub],
+    ['source', 'build']
+  ]
+  t.alike(nip17.unwrapEvent(wrap, ana.secret).tags, tags)
+
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+  for (const beside of [tags, [['source', 7]], [['source']]]) {
+    const rumor = { ...nip59.createRumor({ kind: 14, content: 'hi', tags: [] }, ana.secret) }
+    const seal = nip59.createSeal({ ...rumor, tags: beside } as any, ana.secret, me.pub)
+    relay.inject(nip59.createWrap(seal, me.pub) as any)
+  }
+  await settle()
+  t.alike(
+    got.map((m) => m.source),
+    ['build', undefined, undefined]
+  )
+})

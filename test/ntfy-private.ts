@@ -283,3 +283,17 @@ test('a question goes with its answers, and one comes back naming it', async (t)
   t.is(A.got[0].answering, asked.ref)
   t.absent('choices' in A.got[0])
 })
+
+test('a message says what it is from, beside its answers', async (t) => {
+  const { b, A, B } = pair()
+  await settle()
+  const beside = { choices: ['yes', 'no'], source: 'backup' }
+  A.carrier.send(to(b.key), { text: 'Again?', ...beside })
+  A.carrier.send(to(b.key), { text: 'Done', source: 'two\nlines' })
+  await settle()
+  t.alike(B.got[0].choices, ['yes', 'no'])
+  t.is(B.got[0].source, 'backup')
+  t.absent('source' in B.got[1])
+  t.ok(A.carrier.fits(b.key, 'x'.repeat(1258)))
+  t.absent(A.carrier.fits(b.key, 'x'.repeat(1258), beside), 'which takes room')
+})

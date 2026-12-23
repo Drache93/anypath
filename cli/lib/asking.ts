@@ -1,6 +1,7 @@
 import { withChoices } from 'anypath/choices'
 import { answer as answerIn } from 'anypath/replies'
-import { APART } from './machine.ts'
+import { sourceOf } from 'anypath/source'
+import { APART, from } from './machine.ts'
 import Problem from './problem.ts'
 import { matches, tidy } from './words.ts'
 import type { Incoming } from 'anypath'
@@ -32,7 +33,7 @@ export async function ask(
   machine: Machine,
   person: Person,
   text: string,
-  opts: { choices?: string[]; timeout: number }
+  opts: { choices?: string[]; source?: string; timeout: number }
 ): Promise<string | null> {
   const { home } = machine
   const choices = opts.choices ?? []
@@ -57,12 +58,15 @@ export async function ask(
     lock.write({ to: person.key, choices, answers, asked })
 
     const answer = new Answer(machine, person, choices, { answers, asked })
-    const question = choices.length === 0 ? text : withChoices(text, choices)
+    const asks = choices.length === 0 ? text : withChoices(text, choices)
+    const question = from(opts.source, asks)
     // The choices go beside the text too, for a phone to show as buttons, if
     // there's room for both.
-    const beside = machine.over.fits(person.key, question, choices) ? { choices } : {}
+    const { over } = machine
+    const fits = over.fits(person.key, question.text, { source: opts.source, choices })
+    const beside = fits ? { choices } : {}
     let id = ''
-    const failed = await machine.say(person, { text: question, ...beside }, (given) => {
+    const failed = await machine.say(person, { ...question, ...beside }, (given) => {
       id = given
       // Before it's known to have gone, as it may be there however this ends.
       lock.write({ to: person.key, choices, answers, asked: [...asked, id] })
@@ -77,7 +81,7 @@ export async function ask(
       // Naming the question, so a phone can take its buttons away.
       const late = 'Too late to answer now: ' + text.slice(0, 200)
       // A reply to it is no answer to the next question either.
-      await machine.say(person, { text: late, answering: id }, (notice) => {
+      await machine.say(person, { ...from(opts.source, late), answering: id }, (notice) => {
         lock.write({ to: person.key, choices, answers, asked: [...asked, id, notice] })
       })
       return null
@@ -222,5 +226,13 @@ function words(msg: Incoming): string {
 export function readChoices(choices: string[]): string[] {
   const tidied = choices.map(tidy)
   if (tidied.includes('')) throw new Problem('A choice needs a word.')
+  return tidied
+}
+
+// What a message is from, as typed on the command line.
+export function readSource(source: string | undefined): string | undefined {
+  if (source === undefined) return undefined
+  const tidied = sourceOf(tidy(source))
+  if (tidied === null) throw new Problem('--from is a few words, up to 40 letters.')
   return tidied
 }

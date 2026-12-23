@@ -46,6 +46,12 @@ ntfy access '*' 'up*' write-only
 
 Exits with 0 once the server or a relay has the message, 2 with the reason if not. Put `--` before a text that may start with a dash: `anypath send -- "-5 degrees"`. `--to <name>` says who, if more than one person is linked.
 
+A machine that sends for several things can say which with `--from`, here and with `ask`: a few words, up to 40 letters. An app that knows how shows it over the message; the message starts with it too, so any other app says it as well.
+
+```sh
+anypath send --from "build status" "All tests pass"
+```
+
 ### `anypath ask <text>`
 
 Prints the answer and exits with 0, or with 1 if none came in `--timeout` seconds (600). Give the answers you accept with `-c`, once for each; without any, whatever they write is the answer. An app that knows how shows them as buttons, up to 8 of them if each is at most 40 characters and the message has room; the message lists them too, so any other app works by typing one.

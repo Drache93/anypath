@@ -1,5 +1,6 @@
 import EventEmitter from 'bare-events'
 import NostrCarrier from 'anypath/nostr'
+import type { Outgoing } from 'anypath'
 import { cleanName } from 'anypath/ways'
 import type { Incoming } from 'anypath'
 import process from 'bare-process'
@@ -137,8 +138,8 @@ export default class OverNostr extends EventEmitter implements Over {
     return this._skew?.ms ?? 0
   }
 
-  fits(key: string, text: string, choices?: string[]): boolean {
-    return this.carrier.fits(key, text, choices)
+  fits(key: string, text: string, beside: Pick<Outgoing, 'choices' | 'source'> = {}): boolean {
+    return this.carrier.fits(key, text, beside)
   }
 
   why(reason: string): string {

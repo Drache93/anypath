@@ -62,6 +62,10 @@ export interface Outgoing {
   // on Nostr and private ntfy: up to 8, short, or none go (lib/choices.ts).
   // The text says them too.
   choices?: string[]
+  // What on this end it's from, where that sends for several things (a
+  // program, a job), sent beside the text on Nostr and private ntfy: a few
+  // words, or it doesn't go (lib/source.ts). The text says it too.
+  source?: string
   // When it was written (ms), where that isn't now: one that waited, or is
   // sent again. On Nostr it's then the same message, with the same id, for
   // whoever gets both.
@@ -139,6 +143,8 @@ export interface Incoming {
   // The answers it takes, where it asks something: see `Outgoing.choices`.
   // Whoever answers sends one back as its text, `answering` this.
   choices?: string[]
+  // What on their end it's from: see `Outgoing.source`. Only their word.
+  source?: string
   // The kind of link that brought it, as the app named it, on a carrier
   // that takes several (lib/log.ts). Absent when that isn't known.
   link?: string

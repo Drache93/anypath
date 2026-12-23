@@ -1,6 +1,6 @@
 import test from 'brittle'
 import path from 'bare-path'
-import { ask } from '../lib/asking.ts'
+import { ask, readSource } from '../lib/asking.ts'
 import { choose } from '../lib/link.ts'
 import Machine from '../lib/machine.ts'
 import write from '../lib/write.ts'
@@ -247,4 +247,26 @@ test('ask: asked again at once after it could not be sent, a tap still answers',
   await until(() => phone.got.length > 0)
   phone.say('yes', undefined, phone.messages[0].id)
   t.is(await asking, 'yes')
+})
+
+test('send and ask: say what on this machine it is from', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  t.is(await machine.send(person, 'All tests pass', readSource(' build  status ')), null)
+  const opts = { choices: ['yes', 'no'], source: 'backup', timeout: 5000 }
+  const asking = ask(machine, person, 'Again?', opts)
+  await until(() => phone.got.length > 1)
+  t.alike(phone.got, ['build status: All tests pass', 'backup: Again?\n\nAnswer: yes / no'])
+  t.alike(
+    phone.messages.map((m: any) => [m.source, m.choices]),
+    [
+      ['build status', undefined],
+      ['backup', ['yes', 'no']]
+    ]
+  )
+  server.time += 5
+  phone.say('yes')
+  t.is(await asking, 'yes')
+  t.is(readSource(undefined), undefined)
+  t.exception(() => readSource('x'.repeat(41)), /up to 40/)
+  t.exception(() => readSource(' '), /few words/)
 })
