@@ -54,7 +54,7 @@ export async function read(
     }
     // All at once, so nothing can come between and be passed over.
     if (messages.length > 0) print(messages)
-    home.saveReadTo({ inbox: machine.over.carrier.toJSON(), held: unread.held })
+    home.saveReadTo({ inbox: machine.over.toJSON(), held: unread.held })
     return messages.length > 0
   } finally {
     machine.close()
@@ -70,7 +70,7 @@ function start(home: Home): ReadState {
   const held = saved?.held ?? []
   if ('relays' in config) {
     if (saved !== null && !('ntfy' in saved.inbox)) return saved
-    return { inbox: { since: null, seen: [] }, held }
+    return { inbox: { since: null, seen: [], taken: [] }, held }
   }
   const { origin, topic } = parse(config.inbox)
   if (saved !== null && 'ntfy' in saved.inbox) {

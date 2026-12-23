@@ -6,13 +6,15 @@ export interface OverOptions {
   now: () => number
   // Read the inbox too, from where `state` stopped, or from now.
   follow: boolean
+  // Someone we don't know is about to write.
+  linking: boolean
   state?: InboxState
 }
 
 // What a machine is on: an ntfy server, or Nostr relays. Events: message
 // (Incoming, with `at` as its writer signed it), update, log (text).
 export interface Over extends EventEmitter {
-  carrier: Carrier & { toJSON(): InboxState }
+  carrier: Carrier
   // The server or relays, to name in an error.
   where: string
   // Connected everywhere it's going to be, and all that was missed is in.
@@ -25,5 +27,7 @@ export interface Over extends EventEmitter {
   fits(key: string, text: string): boolean
   // Why a message failed, in words.
   why(reason: string): string
+  // How far the inbox was read, to go on from.
+  toJSON(): InboxState
   close(): void
 }

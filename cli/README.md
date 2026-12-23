@@ -29,7 +29,7 @@ anypath listen                                   # answers the words you allow
 
 Asks where messages should go through, then shows this machine's address as a code and a link, waits for your phone, and shows the key that answered: say yes only if it's the one your phone shows. Run it again to link another person.
 
-- **Nostr relays**: type one, like `wss://relay.example.org`, or up to five with spaces between. Your phone uses the same ones for this machine, so it must reach them too: a relay only your own network reaches works if both are on it. Each machine has its own, so one at home can use your relay and one elsewhere a public one.
+- **Nostr relays**: type one, like `wss://relay.example.org`, or up to five with spaces between. Your phone uses the same ones for this machine, so it must reach them too: a relay only your own network reaches works if both are on it, as long as it has an address starting `wss://` with a certificate both trust. Each machine has its own, so one at home can use your relay and one elsewhere a public one.
 - **An ntfy server**: type its address, like `https://ntfy.example.org`, and an access token if reading from it needs one.
 
 To change it later, `anypath forget` whoever is linked and link again.
@@ -108,7 +108,7 @@ WantedBy=multi-user.target
 - Everything is kept in `~/.anypath`, or the folder in `--home` or `ANYPATH_HOME`, in files readable only by their user. Whoever can read it can write to you as this machine and read what you send it: if a machine is stolen, remove it in your app.
 - Show this machine's address only to people you'd link. Whoever has it can write to the machine: they're never listened to, but could get in the way of linking.
 - The ntfy server sees that something was sent, when, how long it roughly is and from which IP address. It never sees the words or the keys. It could hold a message back.
-- A Nostr relay sees the same, and also whose key each message is for, though not who wrote it. This machine is on it too, so whoever runs it can guess that the two talk.
+- A Nostr relay also sees whose key each message is for, and can tell that this machine and your phone write to each other. Many relays show anyone who asks which keys get messages, and when. Never who wrote them, or what they say.
 - On Nostr a message can be 16,000 plain letters. On ntfy about 2,200 fit in one to a phone, or half that in Cyrillic. Longer output from `listen` is cut.
 
 ## Tests

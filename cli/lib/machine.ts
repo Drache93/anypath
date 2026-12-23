@@ -28,7 +28,7 @@ export default class Machine extends EventEmitter {
   constructor(
     home: Home,
     net: Net,
-    opts: { now?: () => number; follow?: boolean; state?: InboxState } = {}
+    opts: { now?: () => number; follow?: boolean; linking?: boolean; state?: InboxState } = {}
   ) {
     super()
 
@@ -40,7 +40,12 @@ export default class Machine extends EventEmitter {
     net.on('problem', (text: any) => {
       this._problem = text
     })
-    const over = { now: this.now, follow: opts.follow === true, state: opts.state }
+    const over = {
+      now: this.now,
+      follow: opts.follow === true,
+      linking: opts.linking === true,
+      state: opts.state
+    }
     this.over =
       'relays' in config
         ? new OverNostr(home, config, net, over)

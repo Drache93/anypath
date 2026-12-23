@@ -73,6 +73,10 @@ export default class OverNtfy extends EventEmitter implements Over {
     return REASONS[reason] ?? 'the server said ' + reason.replace('NTFY_', '')
   }
 
+  toJSON(): PrivateNtfyState {
+    return this.carrier.toJSON()
+  }
+
   close(): void {
     this._closed = true
     clearTimeout(this._timer)

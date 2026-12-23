@@ -32,8 +32,14 @@ export interface Heard {
   at: number
 }
 
+// On Nostr, with the ids of messages taken from people we're linked with, oldest
+// first: one may come again in another wrap, when a phone sends it again.
+export interface NostrInbox extends NostrState {
+  taken: string[]
+}
+
 // How far the inbox was read, on whichever of the two this machine is.
-export type InboxState = PrivateNtfyState | NostrState
+export type InboxState = PrivateNtfyState | NostrInbox
 
 export interface ReadState {
   inbox: InboxState

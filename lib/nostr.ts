@@ -30,6 +30,8 @@ const CAPS: Caps = {
 // A frame bigger than this is refused unread: a gift wrap of the largest
 // message is well under it.
 const MAX_FRAME = 65536
+// Left for what a relay puts around a wrap it passes on.
+const AROUND = 100
 // Gift wraps are backdated up to two days (NIP-59), so a resubscribe looks
 // back that far from the newest one seen.
 const BACKDATE = 2 * 24 * 60 * 60
@@ -40,6 +42,13 @@ const REMEMBER = 10_000
 // up to a month: a relay not reached since then may bring one in again.
 const KEEP = 2000
 const MONTH = 30 * 24 * 60 * 60
+
+// A relay may answer with only its newest, however many it holds, and say
+// that's all. An answer this long may be cut off, so older ones are asked for.
+const LONG = 50
+const PAGES = 4
+// The date of a message far out of a calendar's reach isn't one (ms).
+const FOREVER = 8.64e15
 
 // What the app saves between runs and hands back, as `toJSON()` gives it.
 export interface NostrState {
@@ -70,9 +79,23 @@ interface Relay {
   // The newest wrap it brought before EOSE. Relays send the newest first,
   // so hanging up before EOSE leaves older ones still to ask for.
   newest: number | null
+  authed: boolean
+  // What it holds for us is read newest first, an answer at a time.
+  page: Page
   // Wraps sent to it, awaiting its OK.
   waiting: Set<string>
   off: () => void
+}
+
+interface Page {
+  // The subscription it's asked for with.
+  id: string
+  // How many answers came before this one, and the longest of them.
+  before: number
+  longest: number
+  until: number
+  count: number
+  oldest: number
 }
 
 interface Pending {
@@ -98,7 +121,11 @@ interface Pending {
 // the message name the same author. Strangers (anyone `known` says no to)
 // get `strangerLimit` messages a minute; the rest are dropped.
 //
-// Events: update, sent (Sent), message (Incoming).
+// A relay may stop serving us while staying connected. Its socket is ended
+// then, so that the app connects again as after any drop.
+//
+// Events: update, sent (Sent), message (Incoming), refused (url, reason) when
+// a relay won't serve us, or no longer.
 export default class NostrCarrier extends EventEmitter {
   name: string
   caps: Caps
@@ -112,6 +139,7 @@ export default class NostrCarrier extends EventEmitter {
   // Whether a relay is for those `only` names it for, and nobody else.
   aside: (url: string) => boolean
   strangerLimit: number
+  pages: number
   publicKey: string
 
   _secret: Uint8Array
@@ -119,7 +147,8 @@ export default class NostrCarrier extends EventEmitter {
   _pending: Map<string, Pending>
   // Wraps taken, with when each says it was made (never later than now).
   _ids: Map<string, number>
-  // Strangers' wraps over the limit this run: dropped, and not saved.
+  // Wraps dropped this run, and not saved: strangers' over the limit, and
+  // those that don't open, which anyone can make.
   _dropped: Set<string>
   _since: number | null
   _sinces: Map<string, number | null>
@@ -138,6 +167,9 @@ export default class NostrCarrier extends EventEmitter {
       too?: (pub: string) => string[]
       aside?: (url: string) => boolean
       strangerLimit?: number
+      // How many answers to ask a relay for that holds more for us than it
+      // gives at once. What's older than those isn't read.
+      pages?: number
       // Ask relays only for wraps from this time on (seconds).
       since?: number
       // What the last run had, as `toJSON()` gave it: relays replay what
@@ -155,6 +187,7 @@ export default class NostrCarrier extends EventEmitter {
     this.too = opts.too ?? (() => [])
     this.aside = opts.aside ?? (() => false)
     this.strangerLimit = opts.strangerLimit ?? 10
+    this.pages = opts.pages ?? PAGES
     this.publicKey = pure.getPublicKey(secret)
 
     this._secret = secret
@@ -206,6 +239,8 @@ export default class NostrCarrier extends EventEmitter {
       subscribed: false,
       authId: null,
       newest: null,
+      authed: false,
+      page: firstPage(this._subId),
       waiting: new Set(),
       off: () => {}
     }
@@ -278,17 +313,28 @@ export default class NostrCarrier extends EventEmitter {
     // Data is sealed like a message, as application data (NIP-78), which
     // chat clients pass over.
     const rumor = this._rumor(sent.address, out)
-    const wrap = nip59.createWrap(nip59.createSeal(rumor, this._secret, sent.address), sent.address)
+    const wrap = this._wrap(rumor, sent.address)
+    const frame = JSON.stringify(['EVENT', wrap])
+    // They'd refuse it unread, as we do.
+    if (b4a.byteLength(frame) > MAX_FRAME - AROUND) return fail(sent, 'TOO_LONG')
     sent.ref = rumor.id
-    for (const relay of others) relay.socket.write(JSON.stringify(['EVENT', wrap]))
+    for (const relay of others) relay.socket.write(frame)
     // It may reach them by a copy, but nothing says it does.
     if (relays.length === 0) return fail(sent, 'RELAY_OFFLINE')
     this._pending.set(wrap.id, { sent, left: relays.length })
     for (const relay of relays) {
       relay.waiting.add(wrap.id)
-      relay.socket.write(JSON.stringify(['EVENT', wrap]))
+      relay.socket.write(frame)
     }
     return sent
+  }
+
+  // Whether a text fits in one message to that key, which depends on what it's
+  // made of.
+  fits(key: string, text: string): boolean {
+    if (b4a.byteLength(text) > this.caps.text) return false
+    const wrap = this._wrap(this._rumor(key, { text }), key)
+    return b4a.byteLength(JSON.stringify(['EVENT', wrap])) <= MAX_FRAME - AROUND
   }
 
   // The rumor id a message with this date goes by, sent or not: for an app to
@@ -307,6 +353,10 @@ export default class NostrCarrier extends EventEmitter {
         : { kind: DATA, content: data.body, tags: [['d', data.type]], ...dated(out.written) },
       this._secret
     )
+  }
+
+  _wrap(rumor: ReturnType<typeof nip59.createRumor>, to: string): Event {
+    return nip59.createWrap(nip59.createSeal(rumor, this._secret, to), to)
   }
 
   // Everyone who wrote to us since we started.
@@ -334,11 +384,40 @@ export default class NostrCarrier extends EventEmitter {
   }
 
   _subscribe(relay: Relay): void {
+    relay.subscribed = true
+    relay.page = firstPage(this._subId)
+    this._request(relay)
+  }
+
+  _request(relay: Relay): void {
     const filter: Record<string, unknown> = { kinds: [1059], '#p': [this.publicKey] }
     const since = this._sinces.get(relay.url) ?? null
     if (since !== null) filter.since = since
-    relay.subscribed = true
-    relay.socket.write(JSON.stringify(['REQ', this._subId, filter]))
+    if (relay.page.until !== Infinity) filter.until = relay.page.until
+    relay.socket.write(JSON.stringify(['REQ', relay.page.id, filter]))
+  }
+
+  // One answer is in: ask for what's older, if there may be more.
+  _paged(relay: Relay): void {
+    const { before, longest, until, count, oldest } = relay.page
+    const whole = count < Math.max(LONG, longest) || oldest === Infinity
+    if (whole || before + 1 >= this.pages) return this._served(relay)
+    relay.page = {
+      id: this._subId + '-older',
+      before: before + 1,
+      longest: Math.max(longest, count),
+      // From that second again, as some of it may be missing, unless that's
+      // all there was.
+      until: oldest < until ? oldest : until - 1,
+      count: 0,
+      oldest: Infinity
+    }
+    this._request(relay)
+  }
+
+  _refused(relay: Relay, reason: string): void {
+    this.emit('refused', relay.url, reason)
+    this.detach(relay.url)
   }
 
   _ondata(relay: Relay, data: string | Uint8Array): void {
@@ -357,9 +436,29 @@ export default class NostrCarrier extends EventEmitter {
     const reason = typeof c === 'string' ? c : ''
     if (type === 'AUTH' && typeof a === 'string') this._auth(relay, a)
     else if (type === 'OK' && typeof a === 'string') this._ok(relay, a, b === true, reason)
-    else if (type === 'EOSE' && a === this._subId) this._served(relay)
-    else if (type === 'CLOSED' && a === this._subId) relay.subscribed = false
-    else if (type === 'EVENT' && a === this._subId) this._event(relay, b)
+    else if (type === 'EOSE' && a === relay.page.id && !relay.on) this._paged(relay)
+    else if (type === 'CLOSED' && typeof a === 'string') this._closed(relay, a, b)
+    else if (type === 'EVENT' && (a === this._subId || a === relay.page.id)) {
+      if (a === relay.page.id && !relay.on) {
+        relay.page.count++
+        const at = (b as any)?.created_at
+        if (Number.isSafeInteger(at) && at < relay.page.oldest) relay.page.oldest = at
+      }
+      this._event(relay, b)
+    }
+  }
+
+  _closed(relay: Relay, id: string, said: unknown): void {
+    if (id === this._subId) {
+      relay.subscribed = false
+      const reason = typeof said === 'string' ? said : ''
+      // Before auth: asked again once it knows us.
+      if (reason.startsWith('auth-required') && !relay.authed) return
+      this._refused(relay, reason)
+    } else if (id === relay.page.id && !relay.on) {
+      // It won't go further back.
+      this._served(relay)
+    }
   }
 
   _auth(relay: Relay, challenge: string): void {
@@ -371,8 +470,11 @@ export default class NostrCarrier extends EventEmitter {
   _ok(relay: Relay, id: string, ok: boolean, reason: string): void {
     if (id === relay.authId) {
       relay.authId = null
+      relay.authed = ok
+      if (relay.subscribed) return
       // Refused before auth: ask again now we're known.
-      if (ok && !relay.subscribed) this._subscribe(relay)
+      if (ok) this._subscribe(relay)
+      else this._refused(relay, reason)
       return
     }
     if (relay.waiting.delete(id)) this._answer(id, ok, reason)
@@ -401,6 +503,9 @@ export default class NostrCarrier extends EventEmitter {
   _served(relay: Relay): void {
     if (relay.on) return
     relay.on = true
+    if (relay.page.id !== this._subId) {
+      relay.socket.write(JSON.stringify(['CLOSE', relay.page.id]))
+    }
     if (relay.newest !== null) this._advance(relay, relay.newest)
     this.emit('update')
   }
@@ -431,9 +536,10 @@ export default class NostrCarrier extends EventEmitter {
     try {
       rumor = nip17.unwrapEvent(event, this._secret)
     } catch {
-      return
+      return this._drop(event.id)
     }
     if ((rumor.kind !== 14 && rumor.kind !== DATA) || rumor.pubkey === this.publicKey) return
+    if (typeof rumor.content !== 'string') return
     // A rumor is only parsed JSON: its tags may be anything.
     const type = rumor.kind === DATA ? typeOf(rumor.tags) : undefined
     if (rumor.kind === DATA && type === null) return
@@ -442,10 +548,7 @@ export default class NostrCarrier extends EventEmitter {
     // A stranger over the limit isn't kept as taken: if you save them,
     // their message comes in at the next start.
     if (!this.known(from) && !this._stranger()) {
-      this._ids.delete(event.id)
-      if (this._dropped.size >= REMEMBER) this._dropped.clear()
-      this._dropped.add(event.id)
-      return
+      return this._drop(event.id)
     }
 
     if (this._since === null || at - BACKDATE > this._since) this._since = at - BACKDATE
@@ -468,7 +571,7 @@ export default class NostrCarrier extends EventEmitter {
       id = undefined
     }
     const date = typeof rumor.created_at === 'number' ? Math.floor(rumor.created_at) * 1000 : NaN
-    const dated = Number.isFinite(date)
+    const dated = Math.abs(date) <= FOREVER
     const written = dated ? Math.max(0, Math.min(date, this.now())) : this.now()
     const came = {
       via: this.name,
@@ -498,6 +601,13 @@ export default class NostrCarrier extends EventEmitter {
     return true
   }
 
+  // Kept apart, so that they never push out one that was taken.
+  _drop(id: string): void {
+    this._ids.delete(id)
+    if (this._dropped.size >= REMEMBER) this._dropped.clear()
+    this._dropped.add(id)
+  }
+
   _remember(id: string, at: number): void {
     this._ids.set(id, at)
     if (this._ids.size > REMEMBER) this._ids.delete(this._ids.keys().next().value!)
@@ -523,6 +633,10 @@ function isWrap(event: any, to: string): event is Event {
     Array.isArray(event.tags) &&
     event.tags.some((t: unknown) => Array.isArray(t) && t[0] === 'p' && t[1] === to)
   )
+}
+
+function firstPage(id: string): Page {
+  return { id, before: 0, longest: 0, until: Infinity, count: 0, oldest: Infinity }
 }
 
 // The words it goes out as: an action the way chat clients write one.

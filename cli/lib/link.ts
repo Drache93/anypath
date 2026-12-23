@@ -67,7 +67,7 @@ export async function link(
   opts: { now?: () => number } = {}
 ): Promise<Person> {
   const config = home.config()!
-  const machine = new Machine(home, net, { follow: true, now: opts.now })
+  const machine = new Machine(home, net, { follow: true, linking: true, now: opts.now })
   try {
     // Heard from the start, so none is lost while one is being asked about.
     const hellos: Person[] = []

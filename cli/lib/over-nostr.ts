@@ -1,27 +1,33 @@
 import EventEmitter from 'bare-events'
-import b4a from 'b4a'
 import NostrCarrier from 'anypath/nostr'
 import { cleanName } from 'anypath/ways'
 import type { Incoming } from 'anypath'
-import type { NostrState } from 'anypath/nostr'
-import type { InboxState, NostrConfig } from './home.ts'
+import process from 'bare-process'
+import type { InboxState, NostrConfig, NostrInbox } from './home.ts'
 import type Home from './home.ts'
 import type { Over, OverOptions } from './over.ts'
 import type { Net } from './types.ts'
 
-const REASONS: Record<string, string> = {
-  NOSTR_OFFLINE: "couldn't reach the relay",
-  RELAY_OFFLINE: "couldn't reach a relay their phone reads",
-  RELAY_CLOSED: 'the relay hung up'
-}
+const REASONS = new Map([
+  ['NOSTR_OFFLINE', "couldn't reach the relay"],
+  ['RELAY_OFFLINE', "couldn't reach a relay their phone reads"],
+  ['RELAY_CLOSED', 'the relay hung up']
+])
 
 // Messages are dated up to two days back, so that's how far to look.
 const BACKDATE = 2 * 24 * 60 * 60
 // With one relay connected, how long the others get.
 const GRACE = 3000
-// Whatever strangers send is dropped here, so they needn't be counted closely:
-// only so that none of theirs crowds out whoever is being linked.
+// Messages a minute from strangers while linking, so that nobody else's crowd
+// out the phone's.
 const STRANGERS = 1000
+// Answers to ask a relay for, which others may have filled.
+const PAGES = 20
+// Ids of messages kept, only from people we're linked with: more than they'd
+// write in as long as a relay is asked for again.
+const KEEP = 5000
+// How long a relay gets to say what time it is.
+const TIME = 5000
 
 interface Relay {
   url: string
@@ -29,6 +35,7 @@ interface Relay {
   timer: any
   // It didn't connect, or hung up: not one to wait for.
   failed: boolean
+  up: boolean
 }
 
 // A machine on Nostr relays: each connected, and connected again after a drop.
@@ -39,12 +46,20 @@ export default class OverNostr extends EventEmitter implements Over {
   where: string
 
   _net: Net
+  _known: (key: string) => boolean
   _relays: Relay[]
   // When it started, in the whole seconds messages are dated in (ms).
   _started: number
   // Nothing says how far was read, so what's from before we started isn't
   // for us.
   _fresh: boolean
+  _taken: Set<string>
+  // Our clock's error as the relay that said last had it, and the time on the
+  // two clocks we have then: one is set right now and then, one never is.
+  _skew: { ms: number; clock: number; steady: number } | null
+  // What each relay was asked, done when it answered or is late.
+  _asked: Map<string, Promise<void>>
+  _told: () => void
   _late: boolean
   _grace: any
   _closed: boolean
@@ -56,9 +71,20 @@ export default class OverNostr extends EventEmitter implements Over {
     const state = isNostr(opts.state) ? opts.state : undefined
     this.where = config.relays.join(', ')
     this._net = net
-    this._relays = config.relays.map((url) => ({ url, wait: 1000, timer: null, failed: false }))
+    this._known = (key) => home.person(key) !== null
+    this._relays = config.relays.map((url) => ({
+      url,
+      wait: 1000,
+      timer: null,
+      failed: false,
+      up: false
+    }))
     this._started = now * 1000
     this._fresh = state === undefined
+    this._taken = new Set(state?.taken)
+    this._skew = null
+    this._asked = new Map()
+    this._told = () => {}
     this._late = false
     this._grace = null
     this._closed = false
@@ -67,12 +93,16 @@ export default class OverNostr extends EventEmitter implements Over {
       now: opts.now,
       state,
       since: state !== undefined ? undefined : opts.follow ? now - BACKDATE : now,
-      known: (key) => home.person(key) !== null,
+      known: this._known,
       only: (key) => {
         const way = home.person(key)?.way
         return way !== undefined && 'relays' in way ? way.relays : []
       },
-      strangerLimit: STRANGERS
+      strangerLimit: opts.linking ? STRANGERS : undefined,
+      pages: PAGES
+    })
+    this.carrier.on('refused', (url: any, reason: any) => {
+      net.emit('problem', 'it said "' + cleanName(reason) + '"')
     })
     this.carrier.on('message', (msg: any) => this._onmessage(msg))
     this.carrier.on('update', () => this._onupdate())
@@ -88,19 +118,30 @@ export default class OverNostr extends EventEmitter implements Over {
     return this.ready
   }
 
-  // By the first relay that says: a wrong one of ours is far off them all.
+  // Asked on connecting, not when it's needed: that would tell a relay which
+  // messages we act on.
   async skew(): Promise<number> {
-    const all = await Promise.all(this._relays.map((r) => this._net.skew(r.url)))
-    return all.find((skew) => skew !== null) ?? 0
+    if (this._skew === null) {
+      const told = new Promise<void>((resolve) => (this._told = resolve))
+      await Promise.race([told, Promise.all(this._asked.values())])
+    }
+    if (this._skew === null) return 0
+    const { ms, clock, steady } = this._skew
+    // Set right since, or wrong.
+    return ms - (Date.now() - clock - (uptime() - steady))
   }
 
   fits(key: string, text: string): boolean {
-    return b4a.byteLength(text) <= this.carrier.caps.text
+    return this.carrier.fits(key, text)
   }
 
   why(reason: string): string {
     // Anything else is in the relay's own words.
-    return REASONS[reason] ?? 'the relay said "' + cleanName(reason) + '"'
+    return REASONS.get(reason) ?? 'the relay said "' + cleanName(reason) + '"'
+  }
+
+  toJSON(): NostrInbox {
+    return { ...this.carrier.toJSON(), taken: [...this._taken].slice(-KEEP) }
   }
 
   close(): void {
@@ -128,7 +169,10 @@ export default class OverNostr extends EventEmitter implements Over {
 
   _onupdate(): void {
     for (const relay of this._relays) {
-      if (!this.carrier.up(relay.url)) continue
+      const was = relay.up
+      relay.up = this.carrier.up(relay.url)
+      if (!relay.up) continue
+      if (!was) this._ask(relay.url)
       relay.wait = 1000
       if (relay.failed) this.emit('log', 'connected again to ' + relay.url)
       relay.failed = false
@@ -142,14 +186,40 @@ export default class OverNostr extends EventEmitter implements Over {
     this.emit('update')
   }
 
+  _ask(url: string): void {
+    const clock = Date.now()
+    const steady = uptime()
+    const said = this._net.skew(url).then((ms) => {
+      if (ms === null) return
+      this._skew = { ms, clock, steady }
+      this._told()
+    })
+    let timer: any
+    const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, TIME)))
+    this._asked.set(
+      url,
+      Promise.race([said, late]).finally(() => clearTimeout(timer))
+    )
+  }
+
   _onmessage(msg: Incoming): void {
     // Undated, there's no telling what it's about.
     if (msg.signed === undefined) return
+    if (this._known(msg.from)) {
+      if (this._taken.has(msg.id!)) return
+      this._taken.add(msg.id!)
+      if (this._taken.size > KEEP) this._taken.delete(this._taken.values().next().value!)
+    }
     if (this._fresh && msg.old && msg.signed < this._started) return
     this.emit('message', { ...msg, at: msg.signed })
   }
 }
 
-function isNostr(state: InboxState | undefined): state is NostrState {
+// On a clock nobody sets (ms).
+function uptime(): number {
+  return Number(process.hrtime.bigint() / 1_000_000n)
+}
+
+function isNostr(state: InboxState | undefined): state is NostrInbox {
   return state !== undefined && !('ntfy' in state)
 }

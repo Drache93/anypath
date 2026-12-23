@@ -158,6 +158,7 @@ test('nostr: listen runs a word once, and not one from before it ever ran', asyn
   t.is(phone.got.length, 1, 'not again after a restart')
 
   // Missed while it was stopped: too late to run, and it says so.
+  clock.ahead += 5000
   phone.say('hi')
   clock.ahead += HOUR
   await run(() => {})
@@ -166,4 +167,88 @@ test('nostr: listen runs a word once, and not one from before it ever ran', asyn
   clock.ahead += HOUR
   await run(() => phone.say('hi', { ago: -HOUR }))
   t.ok(/too far apart/.test(phone.got[2]))
+})
+
+test('nostr: a message the phone sends again runs once, and is printed once', async (t) => {
+  const { phone, home, net, now, relay, machine, reads } = await start(t)
+  machine.close()
+  const listening = new Machine(home, net, { now, follow: true, state: home.heard() })
+  const words = parseWords({ hi: ['echo', 'hello'] }, 'commands.json')
+  let listener = new Listener(listening, words)
+  await listening.open()
+  // The same message, by its date, in two wraps.
+  const written = now() - 1000
+  const peer = { channel: false, addresses: { nostr: [phone._machine] } }
+  const again = () => phone.carrier.send(peer, { text: 'hi', written })
+  again()
+  await settle()
+  again()
+  await settle()
+  await listener.idle
+  await settle()
+  t.alike(phone.got, ['hello'])
+  listening.close()
+
+  // Nor after a restart, whatever the relay is full of.
+  again()
+  const next = new Machine(home, net, { now, follow: true, state: home.heard() })
+  listener = new Listener(next, words)
+  await next.open()
+  await settle()
+  await listener.idle
+  await settle()
+  next.close()
+  t.is(phone.got.length, 1)
+  t.alike(await reads(), ['hi'])
+  again()
+  await settle()
+  t.alike(await reads(), [])
+  t.is(relay.events.length > 4, true)
+})
+
+test('nostr: a stranger never makes listen write to disk', async (t) => {
+  const { key, home, net, now, machine } = await start(t)
+  machine.close()
+  const one = new Machine(home, net, { now, follow: true })
+  t.teardown(() => one.close())
+  new Listener(one, [])
+  await one.open()
+  let saves = 0
+  const save = home.saveHeard.bind(home)
+  home.saveHeard = (state) => {
+    saves++
+    save(state)
+  }
+  const stranger = new NostrPhone(net, key, now)
+  await settle()
+  for (let i = 0; i < 5; i++) stranger.say('hi')
+  await settle()
+  t.is(saves, 0)
+})
+
+test('nostr: a relay that stops serving is connected to again', async (t) => {
+  const { phone, machine, relay } = await start(t)
+  const got: string[] = []
+  const logs: string[] = []
+  machine.on('message', (msg: any) => got.push(msg.text))
+  machine.on('log', (text: any) => logs.push(text))
+  await machine.open()
+  const mine = relay.sockets[1]
+  mine.raw(JSON.stringify(['CLOSED', 'dm', 'error: restarting']))
+  await settle()
+  t.is(logs[0], 'not connected to ' + RELAY + ': it said "error: restarting"')
+  phone.say('meanwhile')
+  await until(() => got.length > 0)
+  t.alike(got, ['meanwhile'])
+})
+
+test('nostr: a clock put right since is right', async (t) => {
+  const { net, machine } = await start(t)
+  net.ahead = HOUR
+  await machine.open()
+  t.ok(await machine.clockOff())
+  const real = Date.now
+  Date.now = () => real() + HOUR
+  t.absent(await machine.clockOff())
+  Date.now = real
 })

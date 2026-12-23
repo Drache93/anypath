@@ -838,3 +838,99 @@ test('says when a message was signed, uncut, and that it was held for us', async
   t.is(got[1].id, got[0].id)
   t.is(got[1].old, true)
 })
+
+// Wraps for `to` from nobody, that verify and don't open, dated one a second
+// back from `from` (seconds).
+function junk(to: string, count: number, from: number) {
+  return Array.from({ length: count }, (_, i) =>
+    pure.finalizeEvent(
+      { kind: 1059, content: 'x', created_at: from - i, tags: [['p', to]] },
+      pure.generateSecretKey()
+    )
+  )
+}
+
+test('a relay that answers with only its newest is asked for the older ones', async (t) => {
+  const c = clock(Date.now())
+  const me = keys()
+  const relay = new FakeRelay()
+  relay.most = 60
+  const them = new NostrCarrier(keys().secret, { now: c.now })
+  them.attach(relay.url, relay.connect())
+  await settle()
+  them.send(peer({ nostr: [me.pub] }), { text: 'under it all' })
+  await settle()
+  for (const event of junk(me.pub, 130, Math.floor(c.now() / 1000))) relay.inject(event)
+
+  const read = async (pages?: number) => {
+    const got: string[] = []
+    const carrier = new NostrCarrier(me.secret, { now: c.now, known: () => true, pages })
+    carrier.on('message', (m: any) => got.push(m.text))
+    carrier.attach(relay.url, relay.connect())
+    await settle()
+    await settle()
+    t.is(carrier.state, 'on')
+    return got
+  }
+  t.alike(await read(2), [], 'not past the pages it may ask for')
+  t.alike(await read(5000), ['under it all'])
+  // Many at the same second don't stop it.
+  const same = Math.floor(c.now() / 1000)
+  for (let i = 0; i < 70; i++) relay.inject(junk(me.pub, 1, same)[0])
+  t.alike(await read(5000), ['under it all'])
+})
+
+test('a relay that stops serving us is let go, and says why', async (t) => {
+  const { relay, carrier } = await setup()
+  const refused: any[] = []
+  let closed = false
+  relay.sockets[0].on('close', () => (closed = true))
+  carrier.on('refused', (url: any, reason: any) => refused.push([url, reason]))
+  relay.sockets[0].raw(JSON.stringify(['CLOSED', 'dm', 'error: shutting down']))
+  await settle()
+  t.alike(refused, [[relay.url, 'error: shutting down']])
+  t.ok(closed, 'so the app connects again')
+  t.is(carrier.state, 'off')
+})
+
+test('wraps that do not open never push out what was taken', async (t) => {
+  const { c, me, relay, carrier } = await setup({ known: () => true })
+  const them = new NostrCarrier(keys().secret, { now: c.now })
+  them.attach(relay.url, relay.connect())
+  await settle()
+  them.send(peer({ nostr: [me.pub] }), { text: 'hi' })
+  await settle()
+  const before = carrier.toJSON().seen
+  t.is(before.length, 1)
+  for (const event of junk(me.pub, 50, Math.floor(c.now() / 1000))) relay.inject(event)
+  await settle()
+  t.alike(carrier.toJSON().seen, before)
+})
+
+test('a text that grows past what a relay takes once sealed fails at once', async (t) => {
+  const { me, carrier } = await setup()
+  const quotes = '"'.repeat(16_000)
+  t.is(carrier.fits(me.pub, 'x'.repeat(16_000)), true)
+  t.is(carrier.fits(me.pub, quotes), false)
+  const sent = carrier.send(peer({ nostr: [me.pub] }), { text: quotes })
+  t.alike([sent.state, sent.reason], ['failed', 'TOO_LONG'])
+})
+
+test('a message that is not text, or dated past any calendar, breaks nothing', async (t) => {
+  const { me, relay, carrier } = await setup({ known: () => true })
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m))
+  const them = pure.generateSecretKey()
+  const inject = (rumor: any) => {
+    const made = { ...nip59.createRumor({ ...rumor, content: '' }, them), ...rumor }
+    relay.inject(nip59.createWrap(nip59.createSeal(made, them, me.pub), me.pub))
+  }
+  inject({ kind: 14, content: 5, tags: [] })
+  inject({ kind: 14, content: 'when?', tags: [], created_at: 1e300 })
+  await settle()
+  t.alike(
+    got.map((m) => m.text),
+    ['when?']
+  )
+  t.absent('signed' in got[0])
+})

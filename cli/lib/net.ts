@@ -64,15 +64,22 @@ export default class Internet extends EventEmitter implements Net {
   }
 
   async skew(url: string): Promise<number | null> {
+    const stop = new AbortController()
+    const timer = setTimeout(() => stop.abort(null), this.timeout)
     try {
-      // Any answer is dated, whatever it says (NIP-11 shares the address).
-      const res = await this._fetch(url.replace(/^ws/, 'http'), {
-        headers: { accept: 'application/nostr+json' }
+      // Any answer is dated, whatever it says, so none of it is read.
+      const res = await fetch(url.replace(/^ws/, 'http'), {
+        method: 'HEAD',
+        redirect: 'manual',
+        signal: stop.signal
       })
       const at = Date.parse(res.headers.get('date') ?? '')
       return Number.isNaN(at) ? null : at - Date.now()
     } catch {
       return null
+    } finally {
+      clearTimeout(timer)
+      stop.abort(null)
     }
   }
 
