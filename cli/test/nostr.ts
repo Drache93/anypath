@@ -242,13 +242,41 @@ test('nostr: a relay that stops serving is connected to again', async (t) => {
   t.alike(got, ['meanwhile'])
 })
 
-test('nostr: a clock put right since is right', async (t) => {
+test('nostr: a clock put right since is asked about again', async (t) => {
   const { net, machine } = await start(t)
   net.ahead = HOUR
   await machine.open()
   t.ok(await machine.clockOff())
   const real = Date.now
   Date.now = () => real() + HOUR
-  t.absent(await machine.clockOff())
+  net.ahead = 0
+  const off = await machine.clockOff()
   Date.now = real
+  t.absent(off)
+})
+
+test('nostr: with the clock wrong, nothing runs, even what comes before all is in', async (t) => {
+  const { phone, home, net, now, relay, machine } = await start(t)
+  machine.close()
+  home.saveHeard({ since: null, seen: [], taken: [] })
+  phone.say('hi')
+  await settle()
+  net.ahead = HOUR
+  const connect = relay.connect.bind(relay)
+  relay.connect = () => {
+    const socket = connect()
+    const push = socket._push.bind(socket)
+    socket._push = (msg: any) => {
+      if (msg[0] === 'EOSE') setTimeout(() => push(msg), 100)
+      else push(msg)
+    }
+    return socket
+  }
+  const one = new Machine(home, net, { now, follow: true, state: home.heard() })
+  t.teardown(() => one.close())
+  const logs: string[] = []
+  const listener = new Listener(one, parseWords({ hi: ['echo', 'hello'] }, 'commands.json'))
+  listener.on('log', (text: any) => logs.push(text))
+  await until(() => logs.length > 0)
+  t.is(logs[0], 'hi not run: the clock here is wrong')
 })

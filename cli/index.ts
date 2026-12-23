@@ -131,7 +131,7 @@ const main = command(
             })
             out(lines.join(''))
           },
-          { wait: flags.wait, timeout }
+          { wait: flags.wait, timeout, log: (text) => console.error(text) }
         )
         if (!some && flags.wait) Bare.exit(1)
       })

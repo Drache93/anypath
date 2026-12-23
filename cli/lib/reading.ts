@@ -20,6 +20,8 @@ export interface ReadOptions {
   timeout?: number
   quiet?: number
   now?: () => number
+  // What went wrong meanwhile, to show.
+  log?: (text: string) => void
 }
 
 // Hand `print` what the people this machine is linked with wrote since the
@@ -40,6 +42,7 @@ export async function read(
   // From now on `listen` leaves to us what it has no word for.
   home.saveReadTo(state)
   const machine = new Machine(home, net, { now: opts.now, follow: true, state: state.inbox })
+  machine.on('log', (text: any) => opts.log?.(text))
   const unread = new Unread(machine, state.held)
   try {
     await machine.open()

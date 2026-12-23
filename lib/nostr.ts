@@ -47,6 +47,8 @@ const MONTH = 30 * 24 * 60 * 60
 // that's all. An answer this long may be cut off, so older ones are asked for.
 const LONG = 50
 const PAGES = 4
+// How long it gets for each, and to ask who we are once it said it must know.
+const PATIENCE = 10_000
 // The date of a message far out of a calendar's reach isn't one (ms).
 const FOREVER = 8.64e15
 
@@ -80,6 +82,11 @@ interface Relay {
   // so hanging up before EOSE leaves older ones still to ask for.
   newest: number | null
   authed: boolean
+  // Asked once more, for a relay that answers before it has taken our auth in.
+  again: boolean
+  // What's older couldn't all be read, so it's asked for again next time.
+  cut: boolean
+  timer: ReturnType<typeof setTimeout> | null
   // What it holds for us is read newest first, an answer at a time.
   page: Page
   // Wraps sent to it, awaiting its OK.
@@ -90,9 +97,8 @@ interface Relay {
 interface Page {
   // The subscription it's asked for with.
   id: string
-  // How many answers came before this one, and the longest of them.
+  // How many answers came before this one.
   before: number
-  longest: number
   until: number
   count: number
   oldest: number
@@ -121,11 +127,10 @@ interface Pending {
 // the message name the same author. Strangers (anyone `known` says no to)
 // get `strangerLimit` messages a minute; the rest are dropped.
 //
-// A relay may stop serving us while staying connected. Its socket is ended
-// then, so that the app connects again as after any drop.
-//
-// Events: update, sent (Sent), message (Incoming), refused (url, reason) when
-// a relay won't serve us, or no longer.
+// Events: update, sent (Sent), message (Incoming), refused (url, reason, was)
+// when a relay stays connected but won't serve us, `was` if it did until now:
+// it's off until the app attaches it again. skipped (url) when a relay holds
+// more for us than we asked it for, and the oldest weren't read.
 export default class NostrCarrier extends EventEmitter {
   name: string
   caps: Caps
@@ -240,6 +245,9 @@ export default class NostrCarrier extends EventEmitter {
       authId: null,
       newest: null,
       authed: false,
+      again: false,
+      cut: false,
+      timer: null,
       page: firstPage(this._subId),
       waiting: new Set(),
       off: () => {}
@@ -399,13 +407,16 @@ export default class NostrCarrier extends EventEmitter {
 
   // One answer is in: ask for what's older, if there may be more.
   _paged(relay: Relay): void {
-    const { before, longest, until, count, oldest } = relay.page
-    const whole = count < Math.max(LONG, longest) || oldest === Infinity
-    if (whole || before + 1 >= this.pages) return this._served(relay)
+    const { before, until, count, oldest } = relay.page
+    if (count < LONG || oldest === Infinity) return this._served(relay)
+    if (before + 1 >= this.pages) {
+      this._served(relay)
+      this.emit('skipped', relay.url)
+      return
+    }
     relay.page = {
       id: this._subId + '-older',
       before: before + 1,
-      longest: Math.max(longest, count),
       // From that second again, as some of it may be missing, unless that's
       // all there was.
       until: oldest < until ? oldest : until - 1,
@@ -413,16 +424,40 @@ export default class NostrCarrier extends EventEmitter {
       oldest: Infinity
     }
     this._request(relay)
+    this._patient(relay, () => this._cutoff(relay))
+  }
+
+  // It serves us, but won't go further back for now.
+  _cutoff(relay: Relay): void {
+    relay.cut = true
+    this._served(relay)
   }
 
   _refused(relay: Relay, reason: string): void {
-    this.emit('refused', relay.url, reason)
-    this.detach(relay.url)
+    const was = relay.on
+    this._hurry(relay)
+    relay.on = false
+    this.emit('refused', relay.url, reason, was)
+    this.emit('update')
+  }
+
+  _patient(relay: Relay, late: () => void): void {
+    this._hurry(relay)
+    relay.timer = setTimeout(late, PATIENCE)
+  }
+
+  _hurry(relay: Relay): void {
+    if (relay.timer !== null) clearTimeout(relay.timer)
+    relay.timer = null
   }
 
   _ondata(relay: Relay, data: string | Uint8Array): void {
     const size = typeof data === 'string' ? b4a.byteLength(data) : data.byteLength
-    if (size > MAX_FRAME) return
+    if (size > MAX_FRAME) {
+      // One of its answers all the same, for telling if there may be more.
+      if (!relay.on) relay.page.count++
+      return
+    }
 
     let frame: unknown
     try {
@@ -452,17 +487,25 @@ export default class NostrCarrier extends EventEmitter {
     if (id === this._subId) {
       relay.subscribed = false
       const reason = typeof said === 'string' ? said : ''
-      // Before auth: asked again once it knows us.
-      if (reason.startsWith('auth-required') && !relay.authed) return
+      // It's about to know us: asked again then, whatever it says now.
+      if (relay.authId !== null) return
+      if (!relay.authed && reason.startsWith('auth-required')) {
+        return this._patient(relay, () => this._refused(relay, reason))
+      }
+      // Said before it had taken our auth in, maybe.
+      if (relay.authed && !relay.on && !relay.again) {
+        relay.again = true
+        return this._subscribe(relay)
+      }
       this._refused(relay, reason)
     } else if (id === relay.page.id && !relay.on) {
-      // It won't go further back.
-      this._served(relay)
+      this._cutoff(relay)
     }
   }
 
   _auth(relay: Relay, challenge: string): void {
     const event = pure.finalizeEvent(nip42.makeAuthEvent(relay.url, challenge), this._secret)
+    this._hurry(relay)
     relay.authId = event.id
     relay.socket.write(JSON.stringify(['AUTH', event]))
   }
@@ -502,6 +545,7 @@ export default class NostrCarrier extends EventEmitter {
 
   _served(relay: Relay): void {
     if (relay.on) return
+    this._hurry(relay)
     relay.on = true
     if (relay.page.id !== this._subId) {
       relay.socket.write(JSON.stringify(['CLOSE', relay.page.id]))
@@ -517,6 +561,7 @@ export default class NostrCarrier extends EventEmitter {
       relay.newest = Math.max(relay.newest ?? at, at)
       return
     }
+    if (relay.cut) return
     const since = this._sinces.get(relay.url) ?? null
     if (since === null || at - BACKDATE > since) this._sinces.set(relay.url, at - BACKDATE)
   }
@@ -538,11 +583,13 @@ export default class NostrCarrier extends EventEmitter {
     } catch {
       return this._drop(event.id)
     }
-    if ((rumor.kind !== 14 && rumor.kind !== DATA) || rumor.pubkey === this.publicKey) return
-    if (typeof rumor.content !== 'string') return
+    if ((rumor.kind !== 14 && rumor.kind !== DATA) || rumor.pubkey === this.publicKey) {
+      return this._drop(event.id)
+    }
+    if (typeof rumor.content !== 'string') return this._drop(event.id)
     // A rumor is only parsed JSON: its tags may be anything.
     const type = rumor.kind === DATA ? typeOf(rumor.tags) : undefined
-    if (rumor.kind === DATA && type === null) return
+    if (rumor.kind === DATA && type === null) return this._drop(event.id)
 
     const from = rumor.pubkey
     // A stranger over the limit isn't kept as taken: if you save them,
@@ -616,6 +663,7 @@ export default class NostrCarrier extends EventEmitter {
   _onclose(relay: Relay): void {
     if (this._relays.get(relay.url) !== relay) return
     relay.off()
+    this._hurry(relay)
     this._relays.delete(relay.url)
     for (const id of relay.waiting) this._answer(id, false, 'RELAY_CLOSED')
     relay.waiting.clear()
@@ -636,7 +684,7 @@ function isWrap(event: any, to: string): event is Event {
 }
 
 function firstPage(id: string): Page {
-  return { id, before: 0, longest: 0, until: Infinity, count: 0, oldest: Infinity }
+  return { id, before: 0, until: Infinity, count: 0, oldest: Infinity }
 }
 
 // The words it goes out as: an action the way chat clients write one.

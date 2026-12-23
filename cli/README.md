@@ -70,7 +70,7 @@ $ anypath read
 - `--wait` waits for the next message if there's nothing new, and prints it as soon as it comes. With `--timeout` seconds it gives up then, and exits with 1.
 - `--json` prints each as a line of JSON, with `from`, `text` and `at`, for a script.
 
-The first time, it prints all that the server still has. After that nothing is missed between two reads for as long as the server keeps messages: 12 hours on ntfy unless it's set up otherwise, and usually much longer on a relay. Each message is printed once, unless the command is stopped while printing. Answers to `ask` are left out, and so are the words in `commands.json` while `listen` is there to run them. While a question waits, what could answer it is kept for the first read after. Once you've used `read`, `listen` no longer says which words it knows when you write anything else. One `read` runs at a time.
+The first time, it prints all that the server still has. After that nothing is missed between two reads for as long as the server keeps messages: 12 hours on ntfy unless it's set up otherwise, and usually much longer on a relay. Someone else could fill a relay with messages for this machine, and past 10,000 or so the oldest aren't read: it says so then. Each message is printed once, unless the command is stopped while printing. Answers to `ask` are left out, and so are the words in `commands.json` while `listen` is there to run them. While a question waits, what could answer it is kept for the first read after. Once you've used `read`, `listen` no longer says which words it knows when you write anything else. One `read` runs at a time.
 
 ### `anypath listen`
 

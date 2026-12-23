@@ -28,6 +28,10 @@ const PAGES = 20
 const KEEP = 5000
 // How long a relay gets to say what time it is.
 const TIME = 5000
+// How far our two clocks may drift apart before the time is asked again.
+const DRIFT = 10_000
+// How long a connection must last to count as good.
+const STEADY = 30_000
 
 interface Relay {
   url: string
@@ -35,7 +39,8 @@ interface Relay {
   timer: any
   // It didn't connect, or hung up: not one to wait for.
   failed: boolean
-  up: boolean
+  // Since when it's up, on a clock nobody sets, or null.
+  up: number | null
 }
 
 // A machine on Nostr relays: each connected, and connected again after a drop.
@@ -54,12 +59,11 @@ export default class OverNostr extends EventEmitter implements Over {
   // for us.
   _fresh: boolean
   _taken: Set<string>
-  // Our clock's error as the relay that said last had it, and the time on the
-  // two clocks we have then: one is set right now and then, one never is.
-  _skew: { ms: number; clock: number; steady: number } | null
-  // What each relay was asked, done when it answered or is late.
-  _asked: Map<string, Promise<void>>
-  _told: () => void
+  // Our clock's error as the first relay to say had it, and how far apart our
+  // clock and one nobody sets were then: another distance, and ours was set
+  // since, or this computer slept.
+  _skew: { ms: number; apart: number } | null
+  _asking: Promise<void> | null
   _late: boolean
   _grace: any
   _closed: boolean
@@ -77,14 +81,13 @@ export default class OverNostr extends EventEmitter implements Over {
       wait: 1000,
       timer: null,
       failed: false,
-      up: false
+      up: null
     }))
     this._started = now * 1000
     this._fresh = state === undefined
     this._taken = new Set(state?.taken)
     this._skew = null
-    this._asked = new Map()
-    this._told = () => {}
+    this._asking = null
     this._late = false
     this._grace = null
     this._closed = false
@@ -103,6 +106,11 @@ export default class OverNostr extends EventEmitter implements Over {
     })
     this.carrier.on('refused', (url: any, reason: any) => {
       net.emit('problem', 'it said "' + cleanName(reason) + '"')
+      // Connected again, after a while.
+      this.carrier.detach(url)
+    })
+    this.carrier.on('skipped', (url: any) => {
+      this.emit('log', url + ' holds too many messages for this machine: the oldest were not read')
     })
     this.carrier.on('message', (msg: any) => this._onmessage(msg))
     this.carrier.on('update', () => this._onupdate())
@@ -118,17 +126,11 @@ export default class OverNostr extends EventEmitter implements Over {
     return this.ready
   }
 
-  // Asked on connecting, not when it's needed: that would tell a relay which
-  // messages we act on.
+  // Asked on connecting, not when it's needed unless it has to be: that would
+  // tell a relay which messages we act on.
   async skew(): Promise<number> {
-    if (this._skew === null) {
-      const told = new Promise<void>((resolve) => (this._told = resolve))
-      await Promise.race([told, Promise.all(this._asked.values())])
-    }
-    if (this._skew === null) return 0
-    const { ms, clock, steady } = this._skew
-    // Set right since, or wrong.
-    return ms - (Date.now() - clock - (uptime() - steady))
+    if (!this._timed()) await this._ask()
+    return this._skew?.ms ?? 0
   }
 
   fits(key: string, text: string): boolean {
@@ -155,12 +157,16 @@ export default class OverNostr extends EventEmitter implements Over {
 
   _connect(relay: Relay): void {
     relay.timer = null
+    if (!this._timed()) void this._ask()
     const socket = this._net.relay(relay.url)
     this.carrier.attach(relay.url, socket)
     socket.on('close', () => {
       if (this._closed) return
       if (!relay.failed) this.emit('log', 'not connected to ' + relay.url)
       relay.failed = true
+      // One that takes us and hangs up at once isn't tried any sooner.
+      if (relay.up !== null && uptime() - relay.up > STEADY) relay.wait = 1000
+      relay.up = null
       relay.timer = setTimeout(() => this._connect(relay), relay.wait)
       relay.wait = Math.min(relay.wait * 2, 60_000)
       this.emit('update')
@@ -169,11 +175,8 @@ export default class OverNostr extends EventEmitter implements Over {
 
   _onupdate(): void {
     for (const relay of this._relays) {
-      const was = relay.up
-      relay.up = this.carrier.up(relay.url)
-      if (!relay.up) continue
-      if (!was) this._ask(relay.url)
-      relay.wait = 1000
+      if (!this.carrier.up(relay.url)) continue
+      relay.up ??= uptime()
       if (relay.failed) this.emit('log', 'connected again to ' + relay.url)
       relay.failed = false
     }
@@ -186,20 +189,30 @@ export default class OverNostr extends EventEmitter implements Over {
     this.emit('update')
   }
 
-  _ask(url: string): void {
-    const clock = Date.now()
-    const steady = uptime()
-    const said = this._net.skew(url).then((ms) => {
-      if (ms === null) return
-      this._skew = { ms, clock, steady }
-      this._told()
+  // Whether what we were told of our clock still holds.
+  _timed(): boolean {
+    return this._skew !== null && Math.abs(apart() - this._skew.apart) < DRIFT
+  }
+
+  // Ask every relay the time, until the first says, or for a while.
+  _ask(): Promise<void> {
+    this._asking ??= new Promise<void>((resolve) => {
+      this._skew = null
+      const done = () => {
+        clearTimeout(timer)
+        this._asking = null
+        resolve()
+      }
+      const timer = setTimeout(done, TIME)
+      const all = this._relays.map(async ({ url }) => {
+        const ms = await this._net.skew(url)
+        if (ms === null || this._skew !== null) return
+        this._skew = { ms, apart: apart() }
+        done()
+      })
+      Promise.all(all).then(done)
     })
-    let timer: any
-    const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, TIME)))
-    this._asked.set(
-      url,
-      Promise.race([said, late]).finally(() => clearTimeout(timer))
-    )
+    return this._asking
   }
 
   _onmessage(msg: Incoming): void {
@@ -213,6 +226,10 @@ export default class OverNostr extends EventEmitter implements Over {
     if (this._fresh && msg.old && msg.signed < this._started) return
     this.emit('message', { ...msg, at: msg.signed })
   }
+}
+
+function apart(): number {
+  return Date.now() - uptime()
 }
 
 // On a clock nobody sets (ms).
