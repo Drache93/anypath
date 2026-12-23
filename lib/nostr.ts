@@ -542,10 +542,12 @@ function isId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
 }
 
-// The message a rumor says it answers. Its tags may be anything.
+// The message a rumor says it answers. Its tags may be anything. Some clients
+// name the whole thread too: the one marked as answered, else the last.
 function answeringOf(tags: unknown): string | null {
   if (!Array.isArray(tags)) return null
-  const tag = tags.find((t) => Array.isArray(t) && t[0] === 'e' && isId(t[1]))
+  const named = tags.filter((t) => Array.isArray(t) && t[0] === 'e' && isId(t[1]))
+  const tag = named.find((t) => t[3] === 'reply') ?? named.at(-1)
   return tag === undefined ? null : tag[1]
 }
 

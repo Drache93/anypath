@@ -33,4 +33,15 @@ test('words: two, no longer than twenty characters, marked when cut', (t) => {
   t.is(words(' see  you '), 'see you')
   t.is(words('see you there'), 'see you…')
   t.is(words('x'.repeat(30)), 'x'.repeat(20) + '…')
+  t.is(words('x'.repeat(19) + '🎉🎉'), 'x'.repeat(19) + '🎉…', 'an emoji is never halved')
+})
+
+test('a text made to look like an endless quote is given up on early', (t) => {
+  const start = Date.now()
+  const text = '↩️ "' + ': '.repeat(16_000)
+  for (let i = 0; i < 1000; i++) if (read(text) !== null) t.fail()
+  t.ok(Date.now() - start < 1000)
+  t.is(read('↩️ "' + 'x'.repeat(300) + ': ok": yes'), null, 'no name is that long')
+  t.is(read('↩️ "lena: ok" yes'), null)
+  t.is(read('↩️ "lena" says: "ok": yes'), null)
 })

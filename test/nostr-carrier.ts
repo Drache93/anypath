@@ -846,7 +846,19 @@ test('what a message says it answers is read, whatever its tags hold', async (t)
   const id = 'a'.repeat(64)
   const got: any[] = []
   carrier.on('message', (m) => got.push(m))
-  for (const tags of [[['e', id, 'wss://relay', 'reply']], [null, 'e', ['e'], ['e', 7]], 'e']) {
+  for (const tags of [
+    [
+      ['e', 'b'.repeat(64), '', 'root'],
+      ['e', id, 'wss://relay', 'reply'],
+      ['e', 'c'.repeat(64), '', 'mention']
+    ],
+    [
+      ['e', 'b'.repeat(64)],
+      ['e', id]
+    ],
+    [null, 'e', ['e'], ['e', 7]],
+    'e'
+  ]) {
     const rumor = { ...nip59.createRumor({ kind: 14, content: 'hi', tags: [] }, ana.secret), tags }
     const seal = nip59.createSeal(rumor as any, ana.secret, me.pub)
     relay.inject(nip59.createWrap(seal, me.pub) as any)
@@ -855,6 +867,7 @@ test('what a message says it answers is read, whatever its tags hold', async (t)
   t.alike(
     got.map((m) => [m.text, m.answering]),
     [
+      ['hi', id],
       ['hi', id],
       ['hi', undefined],
       ['hi', undefined]
