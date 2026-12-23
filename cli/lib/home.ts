@@ -2,9 +2,11 @@ import fs from 'bare-fs'
 import path from 'bare-path'
 import b4a from 'b4a'
 import { keys } from 'anypath/keys'
+import { parseHello } from 'anypath/ways'
 import Lock from './lock.ts'
 import Problem from './problem.ts'
 import write from './write.ts'
+import type { Incoming } from 'anypath'
 import type { PrivateNtfyState } from 'anypath/ntfy/private'
 import type { Way } from 'anypath/ways'
 
@@ -18,6 +20,23 @@ export interface Person {
   at: number
 }
 
+// Someone's message, as `read` keeps it.
+export interface Heard {
+  id: string
+  key: string
+  // What they were linked by.
+  from: string
+  text: string
+  // When they wrote it, by their clock, but never later than it came (ms).
+  at: number
+}
+
+export interface ReadState {
+  inbox: PrivateNtfyState
+  // Not printed yet: they may answer a question that's still waiting.
+  held: Heard[]
+}
+
 export interface Config {
   // What this machine calls itself.
   name: string
@@ -29,7 +48,7 @@ export interface Config {
 
 // Everything the command keeps, in one folder, readable only by its user: the
 // machine's key, its settings and the people it's linked with, and how far
-// `listen` has read. Read from disk each time, as `listen` stays running
+// `listen` and `read` have read. Read from disk each time, as `listen` stays running
 // while `link` adds someone.
 export default class Home {
   dir: string
@@ -69,6 +88,16 @@ export default class Home {
     this.save(config)
   }
 
+  // Whether a message says where to write to someone from now on, which is
+  // kept if it's newer than what's known.
+  moved(person: Person, msg: Incoming, now: number): boolean {
+    const hello = parseHello(msg.data!)
+    if (hello === null || msg.at! <= person.at) return false
+    // Under the name they were linked by, so nobody takes another's.
+    this.keep({ ...person, way: hello.way, at: Math.min(msg.at!, now) })
+    return true
+  }
+
   forget(key: string): void {
     const config = this.config()!
     config.people = config.people.filter((p) => p.key !== key)
@@ -82,6 +111,16 @@ export default class Home {
 
   saveHeard(state: PrivateNtfyState): void {
     write(path.join(this.dir, 'heard.json'), JSON.stringify(state))
+  }
+
+  // Where `read` stopped, or null if it never ran: from then on whoever
+  // reads sees what `listen` has no word for.
+  readTo(): ReadState | null {
+    return this._json('read.json')
+  }
+
+  saveReadTo(state: ReadState): void {
+    write(path.join(this.dir, 'read.json'), JSON.stringify(state))
   }
 
   // The words `listen` answers to, as written by hand.

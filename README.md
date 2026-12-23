@@ -77,7 +77,7 @@ The numbers come from each carrier's `caps`, and the Bluetooth and sound ones ar
 - **Log** carries a conversation as a set of Hypercores, one written by each device in it: two people, someone's several devices, or a room of many. Every device in the conversation follows all of them, and every connection the app hands over replicates them, Bluetooth now, Hyperswarm too. So any two devices of the conversation that come close bring each other up to date with everything either has seen: messages spread through a room, or across your devices in passing, with nobody outside the conversation needed. A message written while apart waits and goes when someone is near. Each device answers what it read with an entry of its own, so `delivered` comes back however the logs travelled. Each log is encrypted with its own key, handed to the others by a private path (in person, say).
 - **Sound** goes through [wave-replicator](https://github.com/holepunchto/wave-replicator): an inaudible broadcast, Morse that people can hear, or small cores replicated over the air. Nobody knows who's listening, so it only ever reaches a room, and only `maybe`.
 
-For a machine with no screen, [`cli/`](cli/README.md) is a command built on that: `anypath send`, `ask` and `listen`.
+For a machine with no screen, [`cli/`](cli/README.md) is a command built on that: `anypath send`, `ask`, `read` and `listen`.
 
 Beside the carriers, `anypath/rooms` keeps small sealed records, up to 16 KB each, for everyone who holds a room's secret:
 

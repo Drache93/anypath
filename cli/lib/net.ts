@@ -6,6 +6,10 @@ import type { Post } from 'anypath/push'
 import type { Net } from './types.ts'
 
 const TIMEOUT = 30_000
+// ntfy pings every 45 seconds, unless set up otherwise. A
+// connection silent for this long is taken for lost: after a computer slept, or
+// a router forgot it, nothing says so.
+const SILENT = 150_000
 
 // ntfy over the network. The access token goes to the machine's own server
 // and nowhere else, and only to read: people's topics take anyone's messages.
@@ -13,12 +17,18 @@ export default class Internet extends EventEmitter implements Net {
   server: string
   token: string | null
   timeout: number
+  silent: number
 
-  constructor(server: string, token: string | null, opts: { timeout?: number } = {}) {
+  constructor(
+    server: string,
+    token: string | null,
+    opts: { timeout?: number; silent?: number } = {}
+  ) {
     super()
     this.server = server
     this.token = token
     this.timeout = opts.timeout ?? TIMEOUT
+    this.silent = opts.silent ?? SILENT
   }
 
   open(url: string): any {
@@ -28,6 +38,15 @@ export default class Internet extends EventEmitter implements Net {
     if (own && this.token !== null) headers.authorization = 'Bearer ' + this.token
     const socket = new ws.Socket(url, { maxPayload: 65536, headers })
     socket.on('error', (err: Error) => this.emit('problem', err.message))
+    const lost = () => socket.destroy(new Error('the server went silent'))
+    let timer = setTimeout(lost, this.silent)
+    const alive = () => {
+      clearTimeout(timer)
+      timer = setTimeout(lost, this.silent)
+    }
+    socket.on('data', alive)
+    socket.on('ping', alive)
+    socket.on('close', () => clearTimeout(timer))
     return socket
   }
 

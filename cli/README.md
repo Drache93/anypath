@@ -21,6 +21,7 @@ npm install --global ./cli
 anypath link                                     # once: shows a code to scan
 anypath send "Backup finished"
 anypath ask "Restart the server?" -c yes -c no   # prints the answer
+anypath read                                     # prints what you wrote since last time
 anypath listen                                   # answers the words you allow
 ```
 
@@ -51,6 +52,20 @@ fi
 ```
 
 One question waits at a time on a machine; the next takes its turn, and its time starts once it's asked. Only a message written after the question can answer it, going by the clocks on both ends. A word that `listen` runs can't be a choice too.
+
+### `anypath read`
+
+Prints what you were written since the last `read`, a line each with when and who, and exits with 0. If nothing came it prints nothing.
+
+```
+$ anypath read
+2026-01-05T09:12:44.000Z ana: use the second one, and leave the rest
+```
+
+- `--wait` waits for the next message if there's nothing new, and prints it as soon as it comes. With `--timeout` seconds it gives up then, and exits with 1.
+- `--json` prints each as a line of JSON, with `from`, `text` and `at`, for a script.
+
+The first time, it prints all that the server still has. After that nothing is missed between two reads for as long as the server keeps messages, 12 hours unless it's set up otherwise. Each message is printed once, unless the command is stopped while printing. Answers to `ask` are left out, and so are the words in `commands.json` while `listen` is there to run them. While a question waits, what could answer it is kept for the first read after. Once you've used `read`, `listen` no longer says which words it knows when you write anything else. One `read` runs at a time.
 
 ### `anypath listen`
 
