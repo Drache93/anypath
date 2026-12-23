@@ -137,6 +137,28 @@ export interface Incoming {
   // that only the sender could write with, or the account the server says
   // sent it. Absent when the carrier can't tell: the name is only a claim.
   proof?: Proof
+  // On ntfy, the alert as its sender laid it out. `text` has its title and
+  // words together, for an app that shows only that.
+  alert?: Alert
+}
+
+// What an ntfy message carries besides its words, each only if it was sent.
+// Anyone who can post to the topic wrote all of it, addresses included.
+export interface Alert {
+  title?: string
+  // Its words, without the title.
+  body: string
+  // 1 (least) to 5 (urgent). 3, ntfy's default, is left out.
+  priority?: number
+  // Words, or ntfy's names for emoji (`warning`).
+  tags?: string[]
+  // Where a tap on it should go: any kind of address.
+  click?: string
+  // Kept on the server, or anywhere else.
+  file?: { name: string; url: string; type: string | null }
+  // How many buttons it has. What they'd do isn't passed on: some make web
+  // requests from the reader's own network.
+  buttons?: number
 }
 
 export interface Proof {
