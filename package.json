@@ -23,6 +23,7 @@
     "./keys": "./lib/keys.ts",
     "./replies": "./lib/replies.ts",
     "./mentions": "./lib/mentions.ts",
+    "./choices": "./lib/choices.ts",
     "./rooms": "./lib/rooms.ts",
     "./rooms/nostr": "./lib/rooms-nostr.ts",
     "./rooms/link": "./lib/rooms-link.ts",

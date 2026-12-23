@@ -65,8 +65,8 @@ export default class OverNtfy extends EventEmitter implements Over {
     return Promise.resolve(this.carrier.skew(this.where))
   }
 
-  fits(key: string, text: string): boolean {
-    return this.carrier.fits(key, text)
+  fits(key: string, text: string, choices?: string[]): boolean {
+    return this.carrier.fits(key, text, choices)
   }
 
   why(reason: string): string {

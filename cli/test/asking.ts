@@ -164,3 +164,105 @@ test('ask: with the clock here wrong, it does not ask', async (t) => {
   t.is(phone.got.length, 0)
   machine.close()
 })
+
+test('ask: the choices go beside the text, and a tap on one names the question', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  const asking = ask(machine, person, 'Restart?', { choices: ['yes', 'no'], timeout: 5000 })
+  await until(() => phone.got.length > 0)
+  t.alike(phone.messages[0].choices, ['yes', 'no'])
+  // Tapped at once, and by a phone whose clock is behind: it names the
+  // question, so it can't be from before it.
+  server.time -= 600
+  phone.say('yes', undefined, phone.messages[0].id)
+  server.time += 600
+  t.is(await asking, 'yes')
+})
+
+test('ask: a tap on an earlier question does not answer this one', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  t.is(await ask(machine, person, 'Restart?', { choices: ['yes'], timeout: 50 }), null)
+  await until(() => phone.got.length > 1)
+  t.is(phone.messages[1].answering, phone.messages[0].id, 'too late, and for which')
+
+  const asking = ask(machine, person, 'Wipe it?', { choices: ['yes'], timeout: 5000 })
+  await until(() => phone.got.length > 2)
+  server.time += 5
+  phone.say('yes', undefined, phone.messages[0].id)
+  await until(() => phone.got.length > 3)
+  t.ok(/earlier question/.test(phone.got[3]))
+  // Naming what it said since, or anything else, is judged by its date.
+  phone.say('yes', undefined, phone.messages[3].id)
+  t.is(await asking, 'yes')
+})
+
+test('ask: a reply that quotes the question answers it', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  const asking = ask(machine, person, 'Restart?', { choices: ['yes', 'no'], timeout: 5000 })
+  await until(() => phone.got.length > 0)
+  server.time += 5
+  phone.say('↩️ "server: Restart?…": Yes', undefined, phone.messages[0].id)
+  t.is(await asking, 'yes')
+
+  const open = ask(machine, person, 'Name?', { timeout: 5000 })
+  await until(() => phone.got.length > 1)
+  phone.say('↩️ "server: Name?": Blue one', undefined, phone.messages[1].id)
+  t.is(await open, 'Blue one')
+})
+
+test('ask: a question too long to carry its choices twice still goes, as text', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  const choices = ['a', 'b', 'c', 'd'].map((c) => c.repeat(40))
+  const asking = ask(machine, person, 'x'.repeat(1000), { choices, timeout: 5000 })
+  await until(() => phone.got.length > 0)
+  t.absent('choices' in phone.messages[0])
+  server.time += 5
+  phone.say(choices[1])
+  t.is(await asking, choices[1])
+})
+
+test('ask: a reply to an earlier question, or to it being too late, is not for this one', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  await ask(machine, person, 'Restart?', { choices: ['yes'], timeout: 50 })
+  await until(() => phone.got.length > 1)
+  const asking = ask(machine, person, 'Wipe it?', { choices: ['yes'], timeout: 5000 })
+  await until(() => phone.got.length > 2)
+  server.time += 5
+  phone.say('yes', undefined, phone.messages[1].id)
+  await until(() => phone.got.length > 3)
+  t.ok(/earlier question/.test(phone.got[3]))
+  phone.say('↩️ "server: Restart?…": yes')
+  await until(() => phone.got.length > 4)
+  t.is(phone.got[4], 'Please answer one of: yes')
+  phone.say('yes', undefined, phone.messages[2].id)
+  t.is(await asking, 'yes')
+})
+
+test('ask: asked again at once after it could not be sent, a tap still answers', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  await machine.open()
+  server.status = 500
+  await t.exception(ask(machine, person, 'Go?', { choices: ['yes'], timeout: 5000 }), /Not sent/)
+  server.status = 200
+  const asking = ask(machine, person, 'Go?', { choices: ['yes'], timeout: 5000 })
+  await until(() => phone.got.length > 0)
+  phone.say('yes', undefined, phone.messages[0].id)
+  t.is(await asking, 'yes')
+})
+
+test('ask: a reply to what was said of an earlier question is not for this one', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  const first = ask(machine, person, 'Restart?', { choices: ['yes'], timeout: 500 })
+  await until(() => phone.got.length > 0)
+  server.time += 5
+  phone.say('what?')
+  t.is(await first, null)
+  await until(() => phone.got.length > 2)
+  t.is(phone.got[1], 'Please answer one of: yes')
+
+  const second = ask(machine, person, 'Wipe it?', { choices: ['yes'], timeout: 500 })
+  await until(() => phone.got.length > 3)
+  server.time += 5
+  phone.say('yes', undefined, phone.messages[1].id)
+  t.is(await second, null)
+  t.ok(phone.got.some((text) => /earlier question/.test(text)))
+})

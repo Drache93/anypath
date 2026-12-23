@@ -137,8 +137,8 @@ export default class OverNostr extends EventEmitter implements Over {
     return this._skew?.ms ?? 0
   }
 
-  fits(key: string, text: string): boolean {
-    return this.carrier.fits(key, text)
+  fits(key: string, text: string, choices?: string[]): boolean {
+    return this.carrier.fits(key, text, choices)
   }
 
   why(reason: string): string {

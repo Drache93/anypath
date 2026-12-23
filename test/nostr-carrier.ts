@@ -1062,3 +1062,31 @@ test('one that refused us stays off, whatever else it says', async (t) => {
   await settle()
   t.is(carrier.up(relay.url), false)
 })
+
+test('a question goes with the answers it takes, and only ones fit for buttons', async (t) => {
+  const { me, relay, carrier } = await setup()
+  const ana = keys()
+  carrier.send(peer({ nostr: [ana.pub] }), { text: 'Restart?', choices: ['yes', 'no'] })
+  const [, wrap] = relay.frames('EVENT').at(-1) as [string, any]
+  const tags = [
+    ['p', ana.pub],
+    ['choices', 'yes', 'no']
+  ]
+  t.alike(nip17.unwrapEvent(wrap, ana.secret).tags, tags)
+  carrier.send(peer({ nostr: [ana.pub] }), { text: 'x', choices: ['a\nb'] })
+  const [, plain] = relay.frames('EVENT').at(-1) as [string, any]
+  t.alike(nip17.unwrapEvent(plain, ana.secret).tags, [['p', ana.pub]])
+
+  const got: any[] = []
+  carrier.on('message', (m) => got.push(m))
+  for (const beside of [tags, [['choices', 'a', 7]], [['choices']]]) {
+    const rumor = { ...nip59.createRumor({ kind: 14, content: 'hi', tags: [] }, ana.secret) }
+    const seal = nip59.createSeal({ ...rumor, tags: beside } as any, ana.secret, me.pub)
+    relay.inject(nip59.createWrap(seal, me.pub) as any)
+  }
+  await settle()
+  t.alike(
+    got.map((m) => m.choices),
+    [['yes', 'no'], undefined, undefined]
+  )
+})

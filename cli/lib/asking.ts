@@ -1,3 +1,5 @@
+import { withChoices } from 'anypath/choices'
+import { answer as answerIn } from 'anypath/replies'
 import { APART } from './machine.ts'
 import Problem from './problem.ts'
 import { matches, tidy } from './words.ts'
@@ -13,6 +15,10 @@ interface Question {
   to: string
   choices: string[]
   answers: string[]
+  // The last questions and what was said of each, by id: a button left from
+  // one, or a reply to it, isn't for the next.
+  // Absent from a file written before there were buttons.
+  asked?: string[]
 }
 
 const NAME = 'ask'
@@ -46,23 +52,44 @@ export async function ask(
         "This machine's clock is wrong, so it can't tell a new answer from an old one."
       )
     }
-    const answers = (lock.read()?.answers ?? []).slice(1 - KEEP)
-    lock.write({ to: person.key, choices, answers })
+    const last: Question | null = lock.read()
+    const answers = (last?.answers ?? []).slice(1 - KEEP)
+    const before = (last?.asked ?? []).slice(1 - KEEP)
+    let asked = before
+    lock.write({ to: person.key, choices, answers, asked })
+    // Before it's known to have gone, as it may be there however this ends.
+    const note = (id: string) => {
+      asked = [...asked, id]
+      lock.write({ to: person.key, choices, answers, asked })
+    }
 
-    const answer = new Answer(machine, person, choices, answers)
-    const question = choices.length === 0 ? text : text + '\n\nAnswer: ' + choices.join(' / ')
-    const failed = await machine.send(person, question)
+    const answer = new Answer(machine, person, choices, {
+      before: { answers, asked: before },
+      note
+    })
+    const question = choices.length === 0 ? text : withChoices(text, choices)
+    // The choices go beside the text too, for a phone to show as buttons, if
+    // there's room for both.
+    const beside = machine.over.fits(person.key, question, choices) ? { choices } : {}
+    let id = ''
+    const failed = await machine.say(person, { text: question, ...beside }, (given) => {
+      id = given
+      note(id)
+    })
     if (failed !== null) {
       answer.stop()
       throw new Problem('Not sent: ' + failed)
     }
 
-    const got = await answer.wait(opts.timeout)
+    const got = await answer.wait(id, opts.timeout)
     if (got === null) {
-      await machine.send(person, 'Too late to answer now: ' + text.slice(0, 200))
+      // Naming the question, so a phone can take its buttons away.
+      const late = 'Too late to answer now: ' + text.slice(0, 200)
+      // A reply to it is no answer to the next question either.
+      await machine.say(person, { text: late, answering: id }, note)
       return null
     }
-    lock.write({ to: person.key, choices, answers: [...answers, got.id] })
+    lock.write({ to: person.key, choices, answers: [...answers, got.id], asked })
     return got.text
   } finally {
     lock.release()
@@ -80,7 +107,7 @@ export function mayAnswer(home: Home, from: string, text: string): boolean {
   const lock: Lock = home.lock(NAME)
   const question: Question | null = lock.read()
   if (question === null || from !== question.to || !lock.held()) return false
-  return question.choices.length === 0 || pick(question.choices, text) !== null
+  return question.choices.length === 0 || pick(question.choices, answerIn(text)) !== null
 }
 
 // Whether a message, by its id, was the answer to a question.
@@ -106,8 +133,14 @@ class Answer {
   machine: Machine
   person: Person
   choices: string[]
-  // Ids of answers to earlier questions, which a server might send again.
-  used: string[]
+  // Earlier questions, and the answers to them, which a server might send
+  // again, by id.
+  before: { answers: string[]; asked: string[] }
+  // Told the id of each thing said of this question, as it goes.
+  note: (id: string) => void
+
+  // The question's own id, once it has gone out.
+  _id: string
 
   // When the question had gone out (ms): null until then.
   _asked: number | null
@@ -115,12 +148,19 @@ class Answer {
   _onmessage: (msg: any) => void
   _give: (given: Given | null) => void
 
-  constructor(machine: Machine, person: Person, choices: string[], used: string[]) {
+  constructor(
+    machine: Machine,
+    person: Person,
+    choices: string[],
+    opts: Pick<Answer, 'before' | 'note'>
+  ) {
     this.machine = machine
     this.person = person
     this.choices = choices
-    this.used = used
+    this.before = opts.before
+    this.note = opts.note
 
+    this._id = ''
     this._asked = null
     this._early = []
     this._onmessage = (msg) => this._hear(msg)
@@ -130,7 +170,8 @@ class Answer {
   }
 
   // Once the question has gone out: the answer, or null after `timeout` ms.
-  async wait(timeout: number): Promise<Given | null> {
+  async wait(id: string, timeout: number): Promise<Given | null> {
+    this._id = id
     // Whole seconds, as messages are dated.
     this._asked = Math.floor(this.machine.now() / 1000) * 1000
     let timer
@@ -150,20 +191,27 @@ class Answer {
 
   _hear(msg: any): void {
     if (msg.from !== this.person.key || msg.data !== undefined) return
-    if (this.used.includes(msg.id)) return
+    if (this.before.answers.includes(msg.id)) return
     if (this._asked === null) {
       this._early.push(msg)
       return
     }
-    const text = this.choices.length === 0 ? msg.text.trim() : pick(this.choices, msg.text)
+    // Naming the question, it was written after it, whatever the clocks say.
+    const named = msg.answering === this._id
+    const text = this.choices.length === 0 ? words(msg).trim() : pick(this.choices, words(msg))
     if (text === '' || text === null) {
       // `listen` says what it knows, if it's running.
-      if (this.machine.home.lock('listen').held()) return
+      // Not of a quoted choice that doesn't name the question: that's left to us.
+      const quoted = pick(this.choices, answerIn(msg.text)) !== null
+      if (!quoted && this.machine.home.lock('listen').held()) return
       this._say('Please answer one of: ' + this.choices.join(' / '))
-    } else if (msg.at <= this._asked) {
+    } else if (!named && this.before.asked.includes(msg.answering)) {
+      // By a button left from it, say.
+      this._say('That answers an earlier question, not my last one.')
+    } else if (!named && msg.at <= this._asked) {
       // Before they could have read it, so about something else.
       this._say('That is dated before my question. Please answer again, or check your clock.')
-    } else if (msg.at > this.machine.now() + APART) {
+    } else if (!named && msg.at > this.machine.now() + APART) {
       this._say("I can't take that: my clock and yours are too far apart.")
     } else {
       this._give({ id: msg.id, text })
@@ -171,12 +219,18 @@ class Answer {
   }
 
   _say(text: string): void {
-    this.machine.send(this.person, text)
+    this.machine.say(this.person, { text }, this.note)
   }
 }
 
 function pick(choices: string[], text: string): string | null {
   return choices.find((choice) => matches(choice, text)) ?? null
+}
+
+// What they wrote, without what it quotes if it's a reply: only one that names
+// what it answers, as a quote alone may be of an earlier question.
+function words(msg: Incoming): string {
+  return msg.answering === undefined ? msg.text : answerIn(msg.text)
 }
 
 // Choices as typed on the command line.

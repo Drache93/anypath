@@ -4,7 +4,7 @@ import b4a from 'b4a'
 import NtfyCarrier from './ntfy.ts'
 import { getPublicKey } from 'nostr-tools/pure'
 import { MAX_PLAINTEXT, send as push } from './push.ts'
-import { open, seal, unwrap, wrap } from './seal.ts'
+import { compose, open, seal, unwrap, wrap } from './seal.ts'
 import type { Ntfy, NtfyState } from './ntfy.ts'
 import type { Post } from './push.ts'
 import type { NtfyWay } from './ways.ts'
@@ -161,8 +161,10 @@ export default class PrivateNtfyCarrier extends EventEmitter {
     if (way === null) return fail(sent, 'NO_WAY')
 
     sent.address = key
-    const body = this._sealed(key, way, out)
+    const at = Math.floor(this.now() / 1000)
+    const body = this._sealed(key, way, out, at)
     if (body === null) return fail(sent, 'TOO_LONG')
+    sent.ref = compose(this._secret, key, said(out), at).id
 
     this._deliver(way, body).then(
       (reason) => this._settle(sent, reason),
@@ -172,10 +174,11 @@ export default class PrivateNtfyCarrier extends EventEmitter {
   }
 
   // Whether a message to `key` fits in one, which depends on how it's reached
-  // and on what the text is made of.
-  fits(key: string, text: string): boolean {
+  // and on what the text is made of and what goes beside it.
+  fits(key: string, text: string, choices?: string[]): boolean {
     const way = this.way(key)
-    return way !== null && this._sealed(key, way, { text }) !== null
+    const at = Math.floor(this.now() / 1000)
+    return way !== null && this._sealed(key, way, { text, choices }, at) !== null
   }
 
   // A sealed message that came some other way: what a phone's push receiver
@@ -199,6 +202,8 @@ export default class PrivateNtfyCarrier extends EventEmitter {
       proof: { kind: 'key', key: note.from }
     }
     if (note.data !== undefined) incoming.data = note.data
+    if (note.answering !== undefined) incoming.answering = note.answering
+    if (note.choices !== undefined) incoming.choices = note.choices
     this.emit('message', incoming)
     this.emit('update')
   }
@@ -224,12 +229,11 @@ export default class PrivateNtfyCarrier extends EventEmitter {
   }
 
   // The message as it's sent, or null if it doesn't fit.
-  _sealed(key: string, way: NtfyWay, out: Outgoing): string | null {
-    const text = out.action === undefined ? out.text : '/me ' + out.action
-    const said = out.data === undefined ? text : out.data.type + out.data.body
-    if (b4a.byteLength(said) > this.caps.text) return null
-    const at = Math.floor(this.now() / 1000)
-    const sealed = seal(this._secret, key, { text, data: out.data }, at)
+  _sealed(key: string, way: NtfyWay, out: Outgoing, at: number): string | null {
+    const { text, data } = said(out)
+    const size = b4a.byteLength(data === undefined ? text : data.type + data.body)
+    if (size > this.caps.text) return null
+    const sealed = seal(this._secret, key, said(out), at)
     const body = JSON.stringify('topic' in way ? wrap(sealed, key, at) : sealed)
     return b4a.byteLength(body) > ('topic' in way ? MAX_TOPIC : MAX_PLAINTEXT) ? null : body
   }
@@ -278,6 +282,11 @@ export default class PrivateNtfyCarrier extends EventEmitter {
     this._seen.add(id)
     if (this._seen.size > KEEP) this._seen.delete(this._seen.values().next().value!)
   }
+}
+
+// The words it goes out as: an action the way chat clients write one.
+function said(out: Outgoing): Outgoing {
+  return out.action === undefined ? out : { ...out, text: '/me ' + out.action }
 }
 
 function fail(sent: Sent, reason: string): Sent {

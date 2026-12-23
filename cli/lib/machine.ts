@@ -2,6 +2,7 @@ import EventEmitter from 'bare-events'
 import OverNostr from './over-nostr.ts'
 import OverNtfy from './over-ntfy.ts'
 import Problem from './problem.ts'
+import type { Outgoing } from 'anypath'
 import type { InboxState } from './home.ts'
 import type Home from './home.ts'
 import type { Person } from './home.ts'
@@ -77,7 +78,17 @@ export default class Machine extends EventEmitter {
   }
 
   // Null once the server has it, else why not, in words.
-  async send(person: Person, text: string): Promise<string | null> {
+  send(person: Person, text: string): Promise<string | null> {
+    return this.say(person, { text })
+  }
+
+  // The same, with what goes beside the text. `going` is given the id they get
+  // it by as it goes, before anyone has said it's there.
+  async say(
+    person: Person,
+    out: Pick<Outgoing, 'text' | 'answering' | 'choices'>,
+    going: (id: string) => void = () => {}
+  ): Promise<string | null> {
     try {
       await this._until(() => this.over.sends, "couldn't connect to ", 20_000)
     } catch (err: any) {
@@ -85,7 +96,8 @@ export default class Machine extends EventEmitter {
     }
     const { carrier } = this.over
     const peer = { channel: false, addresses: { [carrier.name]: [person.key] } }
-    const sent = carrier.send(peer, { text, written: this.now() })
+    const sent = carrier.send(peer, { ...out, written: this.now() })
+    if (sent.ref !== undefined) going(sent.ref)
     if (sent.state === 'sending') {
       await new Promise<void>((resolve) => {
         const done = () => {

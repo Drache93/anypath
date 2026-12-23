@@ -268,3 +268,18 @@ test('the server says how far off our clock is, and again as time goes on', asyn
   await settle()
   t.is(carrier.skew(SERVER), 0)
 })
+
+test('a question goes with its answers, and one comes back naming it', async (t) => {
+  const { a, b, A, B } = pair()
+  await settle()
+  const asked = A.carrier.send(to(b.key), { text: 'Restart?', choices: ['yes', 'no'] })
+  await settle()
+  t.alike(B.got[0].choices, ['yes', 'no'])
+  t.is(B.got[0].id, asked.ref, 'the same name at both ends')
+  t.absent('answering' in B.got[0])
+  B.carrier.send(to(a.key), { text: 'yes', answering: B.got[0].id })
+  await settle()
+  t.is(A.got[0].text, 'yes')
+  t.is(A.got[0].answering, asked.ref)
+  t.absent('choices' in A.got[0])
+})

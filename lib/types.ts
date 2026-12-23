@@ -55,9 +55,13 @@ export interface Outgoing {
   // answered into `text`.
   answers?: { id: number; reaction?: boolean }
   // The message it answers, by the name both ends know it by (`Sent.ref`,
-  // `Incoming.id`), sent beside the text on Nostr and in a log. The text still
-  // says it too, for whoever reads only that.
+  // `Incoming.id`), sent beside the text on Nostr, private ntfy and in a log.
+  // The text still says it too, for whoever reads only that.
   answering?: string
+  // The answers it takes, for an app to show as buttons, sent beside the text
+  // on Nostr and private ntfy: up to 8, short, or none go (lib/choices.ts).
+  // The text says them too.
+  choices?: string[]
   // When it was written (ms), where that isn't now: one that waited, or is
   // sent again. On Nostr it's then the same message, with the same id, for
   // whoever gets both.
@@ -93,8 +97,8 @@ export interface Sent {
   // user chooses.
   next: string[]
   // The message's own id where the network names one, the same the
-  // recipient gets as `Incoming.id`: Nostr's rumor id, or once it's written
-  // the log and index (lib/log.ts).
+  // recipient gets as `Incoming.id`: Nostr's rumor id, which private ntfy has
+  // too, or once it's written the log and index (lib/log.ts).
   ref?: string
   // The kind of link it first went over from here, as the app named it, on
   // a carrier that takes several (lib/log.ts): with two up, another may get
@@ -132,6 +136,9 @@ export interface Incoming {
   // The message it answers, by its own such name, as its sender says: only a
   // claim, and it may be one never seen here.
   answering?: string
+  // The answers it takes, where it asks something: see `Outgoing.choices`.
+  // Whoever answers sends one back as its text, `answering` this.
+  choices?: string[]
   // The kind of link that brought it, as the app named it, on a carrier
   // that takes several (lib/log.ts). Absent when that isn't known.
   link?: string

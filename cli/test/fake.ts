@@ -88,6 +88,7 @@ export class FakeRelays extends FakeNet {
 export class NostrPhone {
   key: string
   got: string[]
+  messages: any[]
   carrier: NostrCarrier
   now: () => number
 
@@ -97,17 +98,24 @@ export class NostrPhone {
     const { secret, key } = keys()
     this.key = key
     this.got = []
+    this.messages = []
     this.now = now
     this.carrier = new NostrCarrier(secret, { now, known: () => true })
-    this.carrier.on('message', (msg: any) => this.got.push(msg.text))
+    this.carrier.on('message', (msg: any) => {
+      this.got.push(msg.text)
+      this.messages.push(msg)
+    })
     for (const [url, relay] of net.relays) this.carrier.attach(url, relay.connect())
     this._machine = machine
   }
 
   // `ago`: written that long before now (ms).
-  say(text: string, { data, ago = 0 }: { data?: any; ago?: number } = {}) {
+  say(
+    text: string,
+    { data, ago = 0, answering }: { data?: any; ago?: number; answering?: string } = {}
+  ) {
     const peer = { channel: false, addresses: { nostr: [this._machine] } }
-    this.carrier.send(peer, { text, data, written: this.now() - ago })
+    this.carrier.send(peer, { text, data, answering, written: this.now() - ago })
   }
 
   hello(name = 'phone', relays = [RELAY]) {
@@ -142,6 +150,7 @@ export class Phone {
   key: string
   inbox: string
   got: string[]
+  messages: any[]
   carrier: PrivateNtfyCarrier
 
   constructor(server: FakeNtfy, machine: string, inbox: string, name = 'upphone') {
@@ -149,21 +158,25 @@ export class Phone {
     this.key = key
     this.inbox = SERVER + '/' + name
     this.got = []
+    this.messages = []
     const net = new FakeNet(server)
     this.carrier = new PrivateNtfyCarrier(secret, net, net.post, {
       inbox: this.inbox,
       now: () => server.time * 1000,
       way: (key) => (key === machine ? { topic: inbox } : null)
     })
-    this.carrier.on('message', (msg: any) => this.got.push(msg.text))
+    this.carrier.on('message', (msg: any) => {
+      this.got.push(msg.text)
+      this.messages.push(msg)
+    })
     this._machine = machine
   }
 
   _machine: string
 
-  say(text: string, data?: any) {
+  say(text: string, data?: any, answering?: string) {
     const peer = { channel: false, addresses: { 'ntfy-private': [this._machine] } }
-    this.carrier.send(peer, { text, data })
+    this.carrier.send(peer, { text, data, answering })
   }
 
   hello(name = 'phone', topic = this.inbox) {
