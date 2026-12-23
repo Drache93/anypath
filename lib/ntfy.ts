@@ -1,6 +1,16 @@
 import EventEmitter from 'bare-events'
 import b4a from 'b4a'
-import type { Caps, CarrierState, Incoming, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
+import type {
+  Alert,
+  Caps,
+  CarrierState,
+  Incoming,
+  Outgoing,
+  Peer,
+  Reach,
+  Seen,
+  Sent
+} from './types.ts'
 
 const CAPS: Caps = {
   // ntfy turns longer messages into attachments.
@@ -26,6 +36,12 @@ const MAX_FRAME = 65536
 const REMEMBER = 10_000
 // And how many of them are saved for each server.
 const KEEP = 1000
+// The most kept of an alert's title and each tag (characters), its tags, and
+// an address.
+const TITLE = 250
+const TAG = 64
+const TAGS = 20
+const URL_LENGTH = 2048
 // How far back from the last message to ask, in seconds: a server sends a
 // scheduled message up to a while after it was due, so one can be older than
 // the last seen.
@@ -387,7 +403,7 @@ export default class NtfyCarrier extends EventEmitter {
     const url = server.origin + '/' + m.topic
     const text =
       typeof m.title === 'string' && m.title !== '' ? m.title + ': ' + m.message : m.message
-    const incoming: Incoming = { via: this.name, from: url, to: url, text }
+    const incoming: Incoming = { via: this.name, from: url, to: url, text, alert: alertOf(m) }
     if (time < server.opened) incoming.at = time * 1000
 
     // Perhaps the echo of one of ours, still being published: held until
@@ -414,6 +430,40 @@ export default class NtfyCarrier extends EventEmitter {
   _seconds(): number {
     return Math.floor(this.now() / 1000)
   }
+}
+
+// What a message carries besides its words. Any part that isn't what ntfy
+// sends is left out, never the message.
+function alertOf(m: any): Alert {
+  const alert: Alert = { body: m.message }
+  if (typeof m.title === 'string' && m.title !== '') alert.title = cut(m.title, TITLE)
+  if (Number.isInteger(m.priority) && m.priority >= 1 && m.priority <= 5 && m.priority !== 3) {
+    alert.priority = m.priority
+  }
+  if (Array.isArray(m.tags)) {
+    const tags = m.tags.filter((tag: unknown) => typeof tag === 'string' && tag !== '')
+    if (tags.length > 0) alert.tags = tags.slice(0, TAGS).map((tag: string) => cut(tag, TAG))
+  }
+  if (isAddress(m.click)) alert.click = m.click
+  if (typeof m.attachment === 'object' && m.attachment !== null && isAddress(m.attachment.url)) {
+    const { name, url, type } = m.attachment
+    alert.file = {
+      name: typeof name === 'string' ? cut(name, TITLE) : '',
+      url,
+      type: typeof type === 'string' ? cut(type, TAG) : null
+    }
+  }
+  if (Array.isArray(m.actions) && m.actions.length > 0) alert.buttons = m.actions.length
+  return alert
+}
+
+function isAddress(value: unknown): value is string {
+  return typeof value === 'string' && value !== '' && value.length <= URL_LENGTH
+}
+
+// By character, so an emoji isn't cut in half.
+function cut(value: string, max: number): string {
+  return value.length <= max ? value : [...value].slice(0, max).join('')
 }
 
 // A topic URL as typed, to its server and topic: extra slashes and a
