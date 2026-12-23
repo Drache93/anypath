@@ -457,8 +457,9 @@ function alertOf(m: any): Alert {
   return alert
 }
 
+// None with spaces or characters that don't show: they'd hide where it goes.
 function isAddress(value: unknown): value is string {
-  return typeof value === 'string' && value !== '' && value.length <= URL_LENGTH
+  return typeof value === 'string' && value.length <= URL_LENGTH && /^[^\s\p{C}]+$/u.test(value)
 }
 
 // By character, so an emoji isn't cut in half.

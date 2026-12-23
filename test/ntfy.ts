@@ -134,10 +134,15 @@ test("an alert's parts that make no sense are left out, its words kept", async (
     actions: 'none'
   })
   server.post('alerts', 'and here', { tags: 'warning', click: 'x'.repeat(5000), attachment: null })
+  // A line break or a mark that turns text round would hide where it goes.
+  server.post('alerts', 'hid', { click: 'https://evil.example/\na.bank.example' })
+  server.post('alerts', 'hid too', { click: 'https://evil.example/\u202emoc' })
   await settle()
 
   t.alike(got[0].alert, { title: '😀'.repeat(250), body: 'still here', tags: ['ok'] })
   t.alike(got[1].alert, { body: 'and here' })
+  t.alike(got[2].alert, { body: 'hid' })
+  t.alike(got[3].alert, { body: 'hid too' })
 })
 
 test('the same message twice comes in once', async (t) => {
