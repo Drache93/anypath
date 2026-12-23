@@ -54,7 +54,7 @@ export async function read(
     }
     // All at once, so nothing can come between and be passed over.
     if (messages.length > 0) print(messages)
-    home.saveReadTo({ inbox: machine.carrier.toJSON(), held: unread.held })
+    home.saveReadTo({ inbox: machine.over.carrier.toJSON(), held: unread.held })
     return messages.length > 0
   } finally {
     machine.close()
@@ -65,11 +65,19 @@ export async function read(
 // Where the last read stopped, or everything the server still has if there
 // was none from this inbox.
 function start(home: Home): ReadState {
-  const { origin, topic } = parse(home.config()!.inbox)
+  const config = home.config()!
   const saved = home.readTo()
-  if (saved?.inbox.ntfy[origin]?.topics[topic] !== undefined) return saved
+  const held = saved?.held ?? []
+  if ('relays' in config) {
+    if (saved !== null && !('ntfy' in saved.inbox)) return saved
+    return { inbox: { since: null, seen: [] }, held }
+  }
+  const { origin, topic } = parse(config.inbox)
+  if (saved !== null && 'ntfy' in saved.inbox) {
+    if (saved.inbox.ntfy[origin]?.topics[topic] !== undefined) return saved
+  }
   const ntfy = { [origin]: { since: 0, topics: { [topic]: 0 }, seen: [] } }
-  return { inbox: { ntfy, seen: [] }, held: saved?.held ?? [] }
+  return { inbox: { ntfy, seen: [] }, held }
 }
 
 // What came in and isn't printed yet.

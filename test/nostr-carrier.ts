@@ -192,6 +192,7 @@ test('a message to us comes in, from its sender', async (t) => {
       text: 'meet at the hut',
       proof: { kind: 'key', key: ana.pub },
       written: 1_700_000_000_000,
+      signed: got[0].signed,
       id: got[0]?.id
     }
   ])
@@ -643,6 +644,7 @@ test('data to us comes in, proven by its sender key', async (t) => {
       data: { type: 'ekho/keys', body: '{"seq":1}' },
       proof: { kind: 'key', key: ana.pub },
       written: 1_700_000_000_000,
+      signed: got[0].signed,
       id: got[0]?.id
     }
   ])
@@ -812,4 +814,27 @@ test('a copy to a relay they may not read reaches them there, and never counts a
   carrier.send(peer({ nostr: [ivan.pub] }), { text: 'hi' }, { relays: [open.url] })
   await settle()
   t.is(home.events.length, 2)
+})
+
+test('says when a message was signed, uncut, and that it was held for us', async (t) => {
+  const { c, me, relay, carrier } = await setup({ known: () => true })
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m))
+  const them = new NostrCarrier(keys().secret, { now: c.now })
+  them.attach(relay.url, relay.connect())
+  await settle()
+
+  const ahead = c.now() + 3_600_000
+  them.send(peer({ nostr: [me.pub] }), { text: 'from a fast clock', written: ahead })
+  await settle()
+  t.is(got[0].written, c.now(), 'never later than now, to show')
+  t.is(got[0].signed, ahead)
+  t.absent(got[0].old, 'said while we listened')
+
+  const next = new NostrCarrier(me.secret, { now: c.now, known: () => true })
+  next.on('message', (m: any) => got.push(m))
+  next.attach(relay.url, relay.connect())
+  await settle()
+  t.is(got[1].id, got[0].id)
+  t.is(got[1].old, true)
 })

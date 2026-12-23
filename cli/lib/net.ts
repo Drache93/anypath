@@ -10,17 +10,24 @@ const TIMEOUT = 30_000
 // connection silent for this long is taken for lost: after a computer slept, or
 // a router forgot it, nothing says so.
 const SILENT = 150_000
+// Relays don't all ping, so we do, twice in this long.
+const IDLE = 120_000
+// Past anything a relay sends for us. Longer than the carrier reads, so that a
+// frame too long is passed over rather than ending the connection.
+const FRAME = 1024 * 1024
 
-// ntfy over the network. The access token goes to the machine's own server
-// and nowhere else, and only to read: people's topics take anyone's messages.
+// ntfy and Nostr over the network. The access token goes to the machine's own
+// ntfy server and nowhere else, and only to read: people's topics take
+// anyone's messages.
 export default class Internet extends EventEmitter implements Net {
-  server: string
+  // Null for a machine on Nostr.
+  server: string | null
   token: string | null
   timeout: number
   silent: number
 
   constructor(
-    server: string,
+    server: string | null,
     token: string | null,
     opts: { timeout?: number; silent?: number } = {}
   ) {
@@ -32,7 +39,7 @@ export default class Internet extends EventEmitter implements Net {
   }
 
   open(url: string): any {
-    const { protocol, host } = new URL(this.server)
+    const { protocol, host } = new URL(this.server!)
     const own = url.startsWith(protocol.replace('http', 'ws') + '//' + host + '/')
     const headers: Record<string, string> = {}
     if (own && this.token !== null) headers.authorization = 'Bearer ' + this.token
@@ -48,6 +55,25 @@ export default class Internet extends EventEmitter implements Net {
     socket.on('ping', alive)
     socket.on('close', () => clearTimeout(timer))
     return socket
+  }
+
+  relay(url: string): any {
+    const socket = new ws.Socket(url, { maxPayload: FRAME, idleTimeout: IDLE })
+    socket.on('error', (err: Error) => this.emit('problem', err.message))
+    return socket
+  }
+
+  async skew(url: string): Promise<number | null> {
+    try {
+      // Any answer is dated, whatever it says (NIP-11 shares the address).
+      const res = await this._fetch(url.replace(/^ws/, 'http'), {
+        headers: { accept: 'application/nostr+json' }
+      })
+      const at = Date.parse(res.headers.get('date') ?? '')
+      return Number.isNaN(at) ? null : at - Date.now()
+    } catch {
+      return null
+    }
   }
 
   async publish(url: string, text: string) {

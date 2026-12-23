@@ -1,0 +1,169 @@
+import test from 'brittle'
+import { hello, parseInvite } from 'anypath/ways'
+import { ask } from '../lib/asking.ts'
+import { choose, link, readRelays, setUp } from '../lib/link.ts'
+import Listener from '../lib/listener.ts'
+import Machine from '../lib/machine.ts'
+import Problem from '../lib/problem.ts'
+import { read } from '../lib/reading.ts'
+import { parseWords } from '../lib/words.ts'
+import { FakeTerminal, NostrPhone, RELAY, setupNostr, settle, until } from './fake.ts'
+
+const HOUR = 60 * 60_000
+
+async function start(t: any, opts: { relays?: string[] } = {}) {
+  const all = await setupNostr(t, opts)
+  const { home, net, now } = all
+  const machine = new Machine(home, net, { now, follow: true })
+  t.teardown(() => machine.close())
+  const reads = async (opts = {}) => {
+    const got: string[] = []
+    await read(home, net, (some) => some.forEach((m) => got.push(m.text)), {
+      now,
+      quiet: 20,
+      ...opts
+    })
+    return got
+  }
+  return { ...all, machine, reads, person: choose(home, undefined) }
+}
+
+test('nostr: setting up takes relays in place of a server', async (t) => {
+  const { home } = await setupNostr(t, { alone: true })
+  const config = await setUp(home, new FakeTerminal(['wss://A.example.org/ wss://b.test:7']), 'x')
+  t.alike((config as any).relays, ['wss://a.example.org', 'wss://b.test:7'])
+  t.alike(await setUp(home, new FakeTerminal([]), 'x'), config, 'Enter keeps them')
+  t.alike(readRelays('wss://a.test wss://a.test/, wss://a.test/b/'), [
+    'wss://a.test',
+    'wss://a.test/b'
+  ])
+  for (const bad of ['wss://', 'ws://a.test', 'wss://a.test https://b.test', 'wss://a.test?x=1']) {
+    t.exception(() => readRelays(bad), Problem)
+  }
+  t.exception(() => readRelays('123456'.replace(/./g, 'wss://$&.test ')), /Up to 5/)
+})
+
+test('nostr: linking, and a message goes back', async (t) => {
+  const { home, phone, net, now } = await setupNostr(t, { alone: true })
+  const terminal = new FakeTerminal(['y'])
+  const linking = link(home, net, terminal, { now })
+  await until(() => terminal.printed.includes('Waiting'))
+  const address = terminal.printed.split('\n').find((line) => line.startsWith('anypath:'))!
+  t.alike((parseInvite(address) as any).relays, [RELAY])
+  phone.hello()
+  t.is((await linking).key, phone.key)
+  t.alike(home.config()!.people[0].way, { relays: [RELAY] })
+  await until(() => phone.got.length > 0)
+  t.ok(phone.got[0].startsWith('Linked.'))
+})
+
+test('nostr: a hello from before linking, or another way, is not asked about', async (t) => {
+  const { home, phone, key, net, now } = await setupNostr(t, { alone: true })
+  phone.say('', { data: hello({ name: 'old', way: { relays: [RELAY] } }), ago: HOUR })
+  await settle()
+  const terminal = new FakeTerminal(['y'])
+  const linking = link(home, net, terminal, { now })
+  await until(() => terminal.printed.includes('Waiting'))
+  phone.say('', { data: hello({ name: 'ntfy', way: { topic: 'https://ntfy.example.org/x' } }) })
+  phone.hello('elsewhere', ['wss://elsewhere.test'])
+  const other = new NostrPhone(net, key, now)
+  await settle()
+  other.hello('new')
+  t.is((await linking).name, 'new')
+})
+
+test('nostr: send connects first, and says why it could not', async (t) => {
+  const { home, phone, net, now, relay, person } = await start(t)
+  const sender = new Machine(home, net, { now })
+  t.is(await sender.send(person, 'disk full'), null)
+  await until(() => phone.got.length > 0)
+  t.alike(phone.got, ['disk full'])
+  relay.refuse = 'blocked: \u001b[2Jno'
+  t.is(await sender.send(person, 'x'), 'the relay said "blocked: [2Jno"')
+  t.ok(/too long/.test((await sender.send(person, 'x'.repeat(20_000)))!))
+  sender.close()
+})
+
+test('nostr: one relay down does not stop the others', async (t) => {
+  const { phone, machine, person } = await start(t, { relays: ['wss://gone.test', RELAY] })
+  await machine.open()
+  t.is(await machine.send(person, 'still here'), null)
+  await until(() => phone.got.length > 0)
+  t.alike(phone.got, ['still here'])
+})
+
+test('nostr: nothing answering is said in words', async (t) => {
+  const { machine } = await start(t, { relays: ['wss://gone.test'] })
+  await t.exception(machine.open(50), /gone\.test: nobody there/)
+})
+
+test('nostr: ask, past what a relay still has from before', async (t) => {
+  const { phone, home, net, now, clock, person } = await start(t)
+  phone.say('yes', { ago: HOUR })
+  await settle()
+  const machine = new Machine(home, net, { now, follow: true })
+  const asking = ask(machine, person, 'Restart?', { choices: ['yes', 'no'], timeout: 5000 })
+  await until(() => phone.got.length > 0)
+  t.is(phone.got[0], 'Restart?\n\nAnswer: yes / no')
+  clock.ahead += 5000
+  phone.say('No')
+  t.is(await asking, 'no')
+  t.is(phone.got.length, 1, 'nothing said about the old one')
+  machine.close()
+})
+
+test('nostr: with the clock here wrong, it does not ask', async (t) => {
+  const { net, machine, person } = await start(t)
+  net.ahead = HOUR
+  await t.exception(ask(machine, person, 'Go?', { timeout: 50 }), /clock is wrong/)
+})
+
+test('nostr: read prints each once, though relays send days again', async (t) => {
+  const { phone, reads } = await start(t)
+  phone.say('before the first read', { ago: 5 * HOUR })
+  await settle()
+  t.alike(await reads(), ['before the first read'])
+  t.alike(await reads(), [])
+  phone.say('one')
+  await settle()
+  t.alike(await reads(), ['one'])
+  const waiting = reads({ wait: true })
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  phone.say('two')
+  t.alike(await waiting, ['two'])
+  t.alike(await reads({ wait: true, timeout: 50 }), [])
+})
+
+test('nostr: listen runs a word once, and not one from before it ever ran', async (t) => {
+  const { phone, home, net, now, clock, machine } = await start(t)
+  machine.close()
+  phone.say('hi', { ago: HOUR })
+  await settle()
+  const words = parseWords({ hi: ['echo', 'hello'] }, 'commands.json')
+  const run = async (say: () => void) => {
+    const one = new Machine(home, net, { now, follow: true, state: home.heard() })
+    const listener = new Listener(one, words)
+    await one.open()
+    say()
+    await settle()
+    await listener.idle
+    await settle()
+    one.close()
+  }
+  await run(() => {})
+  t.alike(phone.got, [])
+  await run(() => phone.say('hi'))
+  t.alike(phone.got, ['hello'])
+  await run(() => {})
+  t.is(phone.got.length, 1, 'not again after a restart')
+
+  // Missed while it was stopped: too late to run, and it says so.
+  phone.say('hi')
+  clock.ahead += HOUR
+  await run(() => {})
+  t.ok(/60 minutes late/.test(phone.got[1]))
+  // Dated ahead of now, there's no telling how old it is.
+  clock.ahead += HOUR
+  await run(() => phone.say('hi', { ago: -HOUR }))
+  t.ok(/too far apart/.test(phone.got[2]))
+})

@@ -7,6 +7,7 @@ import Lock from './lock.ts'
 import Problem from './problem.ts'
 import write from './write.ts'
 import type { Incoming } from 'anypath'
+import type { NostrState } from 'anypath/nostr'
 import type { PrivateNtfyState } from 'anypath/ntfy/private'
 import type { Way } from 'anypath/ways'
 
@@ -31,20 +32,32 @@ export interface Heard {
   at: number
 }
 
+// How far the inbox was read, on whichever of the two this machine is.
+export type InboxState = PrivateNtfyState | NostrState
+
 export interface ReadState {
-  inbox: PrivateNtfyState
+  inbox: InboxState
   // Not printed yet: they may answer a question that's still waiting.
   held: Heard[]
 }
 
-export interface Config {
+interface Base {
   // What this machine calls itself.
   name: string
+  people: Person[]
+}
+
+export interface NtfyConfig extends Base {
   server: string
   token: string | null
   inbox: string
-  people: Person[]
 }
+
+export interface NostrConfig extends Base {
+  relays: string[]
+}
+
+export type Config = NtfyConfig | NostrConfig
 
 // Everything the command keeps, in one folder, readable only by its user: the
 // machine's key, its settings and the people it's linked with, and how far
@@ -92,10 +105,18 @@ export default class Home {
   // kept if it's newer than what's known.
   moved(person: Person, msg: Incoming, now: number): boolean {
     const hello = parseHello(msg.data!)
-    if (hello === null || msg.at! <= person.at) return false
+    if (hello === null || !this.reaches(hello.way) || msg.at! <= person.at) return false
     // Under the name they were linked by, so nobody takes another's.
     this.keep({ ...person, way: hello.way, at: Math.min(msg.at!, now) })
     return true
+  }
+
+  // Whether a way is one this machine can write to: over ntfy or Nostr as it
+  // is itself, and on Nostr by a relay it's on.
+  reaches(way: Way): boolean {
+    const config = this.config()!
+    if (!('relays' in config)) return !('relays' in way)
+    return 'relays' in way && way.relays.some((url) => config.relays.includes(url))
   }
 
   forget(key: string): void {
@@ -105,11 +126,11 @@ export default class Home {
   }
 
   // How far `listen` has read, so it starts there next time.
-  heard(): PrivateNtfyState | undefined {
+  heard(): InboxState | undefined {
     return this._json('heard.json') ?? undefined
   }
 
-  saveHeard(state: PrivateNtfyState): void {
+  saveHeard(state: InboxState): void {
     write(path.join(this.dir, 'heard.json'), JSON.stringify(state))
   }
 

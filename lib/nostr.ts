@@ -468,13 +468,16 @@ export default class NostrCarrier extends EventEmitter {
       id = undefined
     }
     const date = typeof rumor.created_at === 'number' ? Math.floor(rumor.created_at) * 1000 : NaN
-    const written = Number.isFinite(date) ? Math.max(0, Math.min(date, this.now())) : this.now()
+    const dated = Number.isFinite(date)
+    const written = dated ? Math.max(0, Math.min(date, this.now())) : this.now()
     const came = {
       via: this.name,
       from,
       relay: relay.url,
       proof,
       written,
+      ...(dated ? { signed: date } : {}),
+      ...(relay.on ? {} : { old: true }),
       ...(id === undefined ? {} : { id })
     }
     if (type !== undefined && type !== null) {

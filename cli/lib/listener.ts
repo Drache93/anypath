@@ -51,7 +51,7 @@ export default class Listener extends EventEmitter {
     // From the first time it's connected, what comes while it's stopped is
     // read on the next start.
     machine.on('update', () => {
-      if (machine.carrier.live()) this._save()
+      if (machine.live) this._save()
     })
   }
 
@@ -69,7 +69,7 @@ export default class Listener extends EventEmitter {
   }
 
   _save(): void {
-    this.home.saveHeard(this.machine.carrier.toJSON())
+    this.home.saveHeard(this.machine.over.carrier.toJSON())
   }
 
   async _handle(person: Person, msg: Incoming): Promise<void> {
@@ -85,7 +85,7 @@ export default class Listener extends EventEmitter {
       const known = [...choices, ...this.words.map((w) => w.word)]
       return this._tell(person, 'I only know: ' + known.join(', '))
     }
-    if (this.machine.clockOff()) {
+    if (await this.machine.clockOff()) {
       this.emit('log', word.word + ' not run: the clock here is wrong')
       return this._tell(
         person,
