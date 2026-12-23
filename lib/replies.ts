@@ -27,6 +27,12 @@ export function read(text: string): (Quoted & { answer: string }) | null {
   return { name: match[1], words: match[2], answer: text.slice(match[0].length) }
 }
 
+// The answer alone, for an app that shows what it answers itself: for a
+// message known to be a reply, as any line can begin the way one does.
+export function answer(text: string): string {
+  return read(text)?.answer ?? text.replace(/^↩\uFE0F? [^:]*: /, '')
+}
+
 // The same reply without the words it quotes: only who said them.
 export function unquoted(text: string): string {
   const quoted = read(text)

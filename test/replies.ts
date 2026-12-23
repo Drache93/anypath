@@ -1,5 +1,5 @@
 import test from 'brittle'
-import { prefix, read, unquoted, words } from '../lib/replies.ts'
+import { answer, prefix, read, unquoted, words } from '../lib/replies.ts'
 
 test('a reply as text says who and two words, and is read back', (t) => {
   const line = prefix('mirco', 'and the hut is open') + '👍'
@@ -18,6 +18,9 @@ test('with only who said it, there is nothing to read back', (t) => {
   t.is(prefix('lena', null) + 'yes', '↩️ lena: yes')
   t.is(read('↩️ lena: yes'), null)
   t.is(read('just words'), null)
+  t.is(answer('↩️ lena: yes'), 'yes', 'but the answer can be taken alone')
+  t.is(answer('↩️ "lena: ok": yes: now'), 'yes: now')
+  t.is(answer('just: words'), 'just: words')
 })
 
 test('the words quoted are taken out again', (t) => {
