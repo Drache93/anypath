@@ -15,7 +15,8 @@ interface Question {
   to: string
   choices: string[]
   answers: string[]
-  // The last questions, by id: a button left from one isn't for the next.
+  // The last questions and what was said of each, by id: a button left from
+  // one, or a reply to it, isn't for the next.
   // Absent from a file written before there were buttons.
   asked?: string[]
 }
@@ -53,10 +54,19 @@ export async function ask(
     }
     const last: Question | null = lock.read()
     const answers = (last?.answers ?? []).slice(1 - KEEP)
-    const asked = (last?.asked ?? []).slice(1 - KEEP)
+    const before = (last?.asked ?? []).slice(1 - KEEP)
+    let asked = before
     lock.write({ to: person.key, choices, answers, asked })
+    // Before it's known to have gone, as it may be there however this ends.
+    const note = (id: string) => {
+      asked = [...asked, id]
+      lock.write({ to: person.key, choices, answers, asked })
+    }
 
-    const answer = new Answer(machine, person, choices, { answers, asked })
+    const answer = new Answer(machine, person, choices, {
+      before: { answers, asked: before },
+      note
+    })
     const question = choices.length === 0 ? text : withChoices(text, choices)
     // The choices go beside the text too, for a phone to show as buttons, if
     // there's room for both.
@@ -64,8 +74,7 @@ export async function ask(
     let id = ''
     const failed = await machine.say(person, { text: question, ...beside }, (given) => {
       id = given
-      // Before it's known to have gone, as it may be there however this ends.
-      lock.write({ to: person.key, choices, answers, asked: [...asked, id] })
+      note(id)
     })
     if (failed !== null) {
       answer.stop()
@@ -77,12 +86,10 @@ export async function ask(
       // Naming the question, so a phone can take its buttons away.
       const late = 'Too late to answer now: ' + text.slice(0, 200)
       // A reply to it is no answer to the next question either.
-      await machine.say(person, { text: late, answering: id }, (notice) => {
-        lock.write({ to: person.key, choices, answers, asked: [...asked, id, notice] })
-      })
+      await machine.say(person, { text: late, answering: id }, note)
       return null
     }
-    lock.write({ to: person.key, choices, answers: [...answers, got.id], asked: [...asked, id] })
+    lock.write({ to: person.key, choices, answers: [...answers, got.id], asked })
     return got.text
   } finally {
     lock.release()
@@ -129,6 +136,8 @@ class Answer {
   // Earlier questions, and the answers to them, which a server might send
   // again, by id.
   before: { answers: string[]; asked: string[] }
+  // Told the id of each thing said of this question, as it goes.
+  note: (id: string) => void
 
   // The question's own id, once it has gone out.
   _id: string
@@ -139,11 +148,17 @@ class Answer {
   _onmessage: (msg: any) => void
   _give: (given: Given | null) => void
 
-  constructor(machine: Machine, person: Person, choices: string[], before: Answer['before']) {
+  constructor(
+    machine: Machine,
+    person: Person,
+    choices: string[],
+    opts: Pick<Answer, 'before' | 'note'>
+  ) {
     this.machine = machine
     this.person = person
     this.choices = choices
-    this.before = before
+    this.before = opts.before
+    this.note = opts.note
 
     this._id = ''
     this._asked = null
@@ -204,7 +219,7 @@ class Answer {
   }
 
   _say(text: string): void {
-    this.machine.send(this.person, text)
+    this.machine.say(this.person, { text }, this.note)
   }
 }
 

@@ -248,3 +248,21 @@ test('ask: asked again at once after it could not be sent, a tap still answers',
   phone.say('yes', undefined, phone.messages[0].id)
   t.is(await asking, 'yes')
 })
+
+test('ask: a reply to what was said of an earlier question is not for this one', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  const first = ask(machine, person, 'Restart?', { choices: ['yes'], timeout: 500 })
+  await until(() => phone.got.length > 0)
+  server.time += 5
+  phone.say('what?')
+  t.is(await first, null)
+  await until(() => phone.got.length > 2)
+  t.is(phone.got[1], 'Please answer one of: yes')
+
+  const second = ask(machine, person, 'Wipe it?', { choices: ['yes'], timeout: 500 })
+  await until(() => phone.got.length > 3)
+  server.time += 5
+  phone.say('yes', undefined, phone.messages[1].id)
+  t.is(await second, null)
+  t.ok(phone.got.some((text) => /earlier question/.test(text)))
+})
