@@ -1,6 +1,6 @@
 import EventEmitter from 'bare-events'
 import type AnyPath from '../index.ts'
-import type { Answer, CarrierState, Caps, Incoming, Peer, Seen, Sent } from './types.ts'
+import type { Answer, CarrierState, Caps, Incoming, Outgoing, Peer, Seen, Sent } from './types.ts'
 
 // The slice of a Hypercore with JSON values that history is kept in: the
 // app opens the core, from the Corestore it already has, and replicates it.
@@ -22,6 +22,7 @@ export interface Ask {
   channel: boolean
   text: string
   action?: string
+  answering?: string
 }
 
 // A question another device asked of a carrier this one holds (IRC's
@@ -191,8 +192,9 @@ export class Recorder extends EventEmitter {
       return this._append({ type: 'sent', at: this.now(), sent, ask: who })
     }
     const peer: Peer = { channel: ask.channel, addresses: { [ask.via]: [ask.address] } }
-    const out =
-      ask.action === undefined ? { text: ask.text } : { text: ask.text, action: ask.action }
+    const out: Outgoing = { text: ask.text }
+    if (ask.action !== undefined) out.action = ask.action
+    if (ask.answering !== undefined) out.answering = ask.answering
     const sent = carrier.send(peer, out)
     this._asks.set(sent, who)
     this._sent(sent)
@@ -376,7 +378,7 @@ export class RemoteCarrier extends EventEmitter {
 
   // Into the outbox, whether or not the held carrier is up now: the device
   // holding it says how it went.
-  send(peer: Peer, out: { text: string; action?: string }): Sent {
+  send(peer: Peer, out: Outgoing): Sent {
     const address = peer.addresses[this.network]?.[0] ?? null
     const sent: Sent = {
       id: this._next++,
@@ -402,6 +404,7 @@ export class RemoteCarrier extends EventEmitter {
       text: out.text
     }
     if (out.action !== undefined) ask.action = out.action
+    if (out.answering !== undefined) ask.answering = out.answering
     this._tail = this._tail.then(() => this.outbox.append(ask))
     return sent
   }
@@ -551,7 +554,8 @@ function valid(ask: any): ask is Ask {
     typeof ask.channel === 'boolean' &&
     typeof ask.text === 'string' &&
     ask.text.length <= 4096 &&
-    (ask.action === undefined || typeof ask.action === 'string')
+    (ask.action === undefined || typeof ask.action === 'string') &&
+    (ask.answering === undefined || typeof ask.answering === 'string')
   )
 }
 

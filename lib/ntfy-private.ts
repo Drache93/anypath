@@ -174,11 +174,11 @@ export default class PrivateNtfyCarrier extends EventEmitter {
   }
 
   // Whether a message to `key` fits in one, which depends on how it's reached
-  // and on what the text is made of.
-  fits(key: string, text: string): boolean {
+  // and on what the text is made of and what goes beside it.
+  fits(key: string, text: string, choices?: string[]): boolean {
     const way = this.way(key)
     const at = Math.floor(this.now() / 1000)
-    return way !== null && this._sealed(key, way, { text }, at) !== null
+    return way !== null && this._sealed(key, way, { text, choices }, at) !== null
   }
 
   // A sealed message that came some other way: what a phone's push receiver

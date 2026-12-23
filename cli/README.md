@@ -48,7 +48,7 @@ Exits with 0 once the server or a relay has the message, 2 with the reason if no
 
 ### `anypath ask <text>`
 
-Prints the answer and exits with 0, or with 1 if none came in `--timeout` seconds (600). Give the answers you accept with `-c`, once for each; without any, whatever they write is the answer. An app that knows how shows them as buttons, up to 8 of them if each is at most 40 characters; the message lists them too, so any other app works by typing one.
+Prints the answer and exits with 0, or with 1 if none came in `--timeout` seconds (600). Give the answers you accept with `-c`, once for each; without any, whatever they write is the answer. An app that knows how shows them as buttons, up to 8 of them if each is at most 40 characters and the message has room; the message lists them too, so any other app works by typing one.
 
 ```sh
 if [ "$(anypath ask 'Install the updates?' -c yes -c no)" = yes ]; then

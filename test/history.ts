@@ -150,6 +150,24 @@ test('a send through the other device goes out its carrier, and the result comes
   t.alike(changes, ['sent'])
 })
 
+test('a send through the other device still says what it answers', async (t) => {
+  const { pi, phonePaths, phoneRemote, piRecorder } = pair()
+  pi.irc.welcome()
+  await piRecorder.flushed()
+  await phoneRemote.update()
+  const irc = piRecorder.paths.get('irc')!
+  const outs: any[] = []
+  const send = irc.send.bind(irc)
+  irc.send = (to, out) => {
+    outs.push(out)
+    return send(to, out)
+  }
+  phonePaths.send(peer({ irc: ['ana'] }), { text: 'yes', answering: 'a question' })
+  await phoneRemote.flushed()
+  await settle()
+  t.alike(outs, [{ text: 'yes', answering: 'a question' }])
+})
+
 test('a message dated by its sender is recorded, and the date travels with it', async (t) => {
   const { pi, phonePaths, piRecorder } = pair()
   pi.irc.welcome()

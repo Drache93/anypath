@@ -25,7 +25,7 @@ export interface Over extends EventEmitter {
   // How far their clock is ahead of ours (ms), 0 if they don't say.
   skew(): Promise<number>
   // Whether a message to `key` fits in one.
-  fits(key: string, text: string): boolean
+  fits(key: string, text: string, choices?: string[]): boolean
   // Why a message failed, in words.
   why(reason: string): string
   // How far the inbox was read, to go on from.

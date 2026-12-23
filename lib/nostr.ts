@@ -339,10 +339,10 @@ export default class NostrCarrier extends EventEmitter {
   }
 
   // Whether a text fits in one message to that key, which depends on what it's
-  // made of.
-  fits(key: string, text: string): boolean {
+  // made of and what goes beside it.
+  fits(key: string, text: string, choices?: string[]): boolean {
     if (b4a.byteLength(text) > this.caps.text) return false
-    const wrap = this._wrap(this._rumor(key, { text }), key)
+    const wrap = this._wrap(this._rumor(key, { text, choices }), key)
     return b4a.byteLength(JSON.stringify(['EVENT', wrap])) <= MAX_FRAME - AROUND
   }
 

@@ -34,9 +34,8 @@ function isChoice(value: unknown): value is string {
     value !== '' &&
     value === value.trim() &&
     [...value.slice(0, LONGEST * 2 + 1)].length <= LONGEST &&
-    !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]/u.test(
-      value
-    )
+    // Joiners are part of emoji and some scripts.
+    !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value.replace(/[\u200c\u200d]/g, ''))
   )
 }
 

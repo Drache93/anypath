@@ -189,9 +189,33 @@ test('ask: a tap on an earlier question does not answer this one', async (t) => 
   server.time += 5
   phone.say('yes', undefined, phone.messages[0].id)
   await until(() => phone.got.length > 3)
-  t.ok(/another message/.test(phone.got[3]))
-  // A reply to what it said of it is to this question.
-  await settle()
+  t.ok(/earlier question/.test(phone.got[3]))
+  // Naming what it said since, or anything else, is judged by its date.
   phone.say('yes', undefined, phone.messages[3].id)
   t.is(await asking, 'yes')
+})
+
+test('ask: a reply that quotes the question answers it', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  const asking = ask(machine, person, 'Restart?', { choices: ['yes', 'no'], timeout: 5000 })
+  await until(() => phone.got.length > 0)
+  server.time += 5
+  phone.say('↩️ "server: Restart?…": Yes', undefined, phone.messages[0].id)
+  t.is(await asking, 'yes')
+
+  const open = ask(machine, person, 'Name?', { timeout: 5000 })
+  await until(() => phone.got.length > 1)
+  phone.say('↩️ "server: Name?": Blue one', undefined, phone.messages[1].id)
+  t.is(await open, 'Blue one')
+})
+
+test('ask: a question too long to carry its choices twice still goes, as text', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  const choices = ['a', 'b', 'c', 'd'].map((c) => c.repeat(40))
+  const asking = ask(machine, person, 'x'.repeat(1000), { choices, timeout: 5000 })
+  await until(() => phone.got.length > 0)
+  t.absent('choices' in phone.messages[0])
+  server.time += 5
+  phone.say(choices[1])
+  t.is(await asking, choices[1])
 })
