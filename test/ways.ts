@@ -16,6 +16,16 @@ test('an invite reads back as it was made', (t) => {
   t.alike(parseInvite(invite(made)), made)
 })
 
+test('an invite may name Nostr relays in place of a topic', (t) => {
+  const made = { key, relays: ['wss://a.example.org', 'wss://b.example.org/x'], name: 'server' }
+  t.alike(parseInvite(invite(made)), made)
+  const link = invite(made)
+  t.is(parseInvite(link + '&inbox=' + encodeURIComponent(inbox)), null, 'never both')
+  t.is(parseInvite(invite({ ...made, relays: [] })), null, 'none')
+  t.is(parseInvite(invite({ ...made, relays: ['https://a.example.org'] })), null, 'not a relay')
+  t.is(parseInvite(invite({ ...made, relays: Array(6).fill('wss://a.test') })), null, 'too many')
+})
+
 test('what is not an invite is null', (t) => {
   const link = invite({ key, inbox, name: 'x' })
   t.is(parseInvite('https://example.org'), null)
@@ -25,8 +35,8 @@ test('what is not an invite is null', (t) => {
   t.is(parseInvite(invite({ key, inbox, name: 'x'.repeat(5000) })), null, 'far too long')
 })
 
-test('a hello says how to reach someone, by push or topic', (t) => {
-  for (const way of [pushWay(), { topic: inbox }]) {
+test('a hello says how to reach someone, by push, topic or relays', (t) => {
+  for (const way of [pushWay(), { topic: inbox }, { relays: ['wss://a.example.org'] }]) {
     t.alike(parseHello(hello({ name: 'phone', way })), { name: 'phone', way })
   }
 })
@@ -38,6 +48,8 @@ test('a hello with anything missing or wrong is null', (t) => {
     {},
     { topic: 'file:///etc/passwd' },
     { topic: 'https://' },
+    { relays: [] },
+    { relays: ['wss://a.example.org', 5] },
     { ...way, vapid: undefined },
     { ...way, push: { ...way.push, p256dh: 'short' } },
     { ...way, push: { ...way.push, auth: 5 } }

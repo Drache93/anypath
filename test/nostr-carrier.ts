@@ -192,6 +192,7 @@ test('a message to us comes in, from its sender', async (t) => {
       text: 'meet at the hut',
       proof: { kind: 'key', key: ana.pub },
       written: 1_700_000_000_000,
+      signed: got[0].signed,
       id: got[0]?.id
     }
   ])
@@ -643,6 +644,7 @@ test('data to us comes in, proven by its sender key', async (t) => {
       data: { type: 'ekho/keys', body: '{"seq":1}' },
       proof: { kind: 'key', key: ana.pub },
       written: 1_700_000_000_000,
+      signed: got[0].signed,
       id: got[0]?.id
     }
   ])
@@ -873,4 +875,190 @@ test('what a message says it answers is read, whatever its tags hold', async (t)
       ['hi', undefined]
     ]
   )
+})
+
+test('says when a message was signed, uncut, and that it was held for us', async (t) => {
+  const { c, me, relay, carrier } = await setup({ known: () => true })
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m))
+  const them = new NostrCarrier(keys().secret, { now: c.now })
+  them.attach(relay.url, relay.connect())
+  await settle()
+
+  const ahead = c.now() + 3_600_000
+  them.send(peer({ nostr: [me.pub] }), { text: 'from a fast clock', written: ahead })
+  await settle()
+  t.is(got[0].written, c.now(), 'never later than now, to show')
+  t.is(got[0].signed, ahead)
+  t.absent(got[0].old, 'said while we listened')
+
+  const next = new NostrCarrier(me.secret, { now: c.now, known: () => true })
+  next.on('message', (m: any) => got.push(m))
+  next.attach(relay.url, relay.connect())
+  await settle()
+  t.is(got[1].id, got[0].id)
+  t.is(got[1].old, true)
+})
+
+// Wraps for `to` from nobody, that verify and don't open, dated one a second
+// back from `from` (seconds).
+function junk(to: string, count: number, from: number) {
+  return Array.from({ length: count }, (_, i) =>
+    pure.finalizeEvent(
+      { kind: 1059, content: 'x', created_at: from - i, tags: [['p', to]] },
+      pure.generateSecretKey()
+    )
+  )
+}
+
+test('a relay that answers with only its newest is asked for the older ones', async (t) => {
+  const c = clock(Date.now())
+  const me = keys()
+  const relay = new FakeRelay()
+  relay.most = 60
+  const them = new NostrCarrier(keys().secret, { now: c.now })
+  them.attach(relay.url, relay.connect())
+  await settle()
+  them.send(peer({ nostr: [me.pub] }), { text: 'under it all' })
+  await settle()
+  for (const event of junk(me.pub, 130, Math.floor(c.now() / 1000))) relay.inject(event)
+
+  const read = async (pages?: number) => {
+    const got: string[] = []
+    const carrier = new NostrCarrier(me.secret, { now: c.now, known: () => true, pages })
+    carrier.on('message', (m: any) => got.push(m.text))
+    carrier.attach(relay.url, relay.connect())
+    await settle()
+    await settle()
+    t.is(carrier.state, 'on')
+    return got
+  }
+  t.alike(await read(2), [], 'not past the pages it may ask for')
+  t.alike(await read(5000), ['under it all'])
+  // Many at the same second don't stop it.
+  const same = Math.floor(c.now() / 1000)
+  for (let i = 0; i < 70; i++) relay.inject(junk(me.pub, 1, same)[0])
+  t.alike(await read(5000), ['under it all'])
+})
+
+test('a relay that stops serving us is off, and says why', async (t) => {
+  const { relay, carrier } = await setup()
+  const refused: any[] = []
+  carrier.on('refused', (...said: any[]) => refused.push(said))
+  relay.sockets[0].raw(JSON.stringify(['CLOSED', 'dm', 'error: shutting down']))
+  await settle()
+  t.alike(refused, [[relay.url, 'error: shutting down', true]])
+  t.is(carrier.state, 'connecting', 'until the app attaches it again')
+})
+
+test('wraps that do not open never push out what was taken', async (t) => {
+  const { c, me, relay, carrier } = await setup({ known: () => true })
+  const them = new NostrCarrier(keys().secret, { now: c.now })
+  them.attach(relay.url, relay.connect())
+  await settle()
+  them.send(peer({ nostr: [me.pub] }), { text: 'hi' })
+  await settle()
+  const before = carrier.toJSON().seen
+  t.is(before.length, 1)
+  for (const event of junk(me.pub, 50, Math.floor(c.now() / 1000))) relay.inject(event)
+  await settle()
+  t.alike(carrier.toJSON().seen, before)
+})
+
+test('a text that grows past what a relay takes once sealed fails at once', async (t) => {
+  const { me, carrier } = await setup()
+  const quotes = '"'.repeat(16_000)
+  t.is(carrier.fits(me.pub, 'x'.repeat(16_000)), true)
+  t.is(carrier.fits(me.pub, quotes), false)
+  const sent = carrier.send(peer({ nostr: [me.pub] }), { text: quotes })
+  t.alike([sent.state, sent.reason], ['failed', 'TOO_LONG'])
+})
+
+test('a message that is not text, or dated past any calendar, breaks nothing', async (t) => {
+  const { me, relay, carrier } = await setup({ known: () => true })
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m))
+  const them = pure.generateSecretKey()
+  const inject = (rumor: any) => {
+    const made = { ...nip59.createRumor({ ...rumor, content: '' }, them), ...rumor }
+    relay.inject(nip59.createWrap(nip59.createSeal(made, them, me.pub), me.pub))
+  }
+  inject({ kind: 14, content: 5, tags: [] })
+  inject({ kind: 14, content: 'when?', tags: [], created_at: 1e300 })
+  await settle()
+  t.alike(
+    got.map((m) => m.text),
+    ['when?']
+  )
+  t.absent('signed' in got[0])
+})
+
+test('a relay that will not go further back serves us, and is asked again next time', async (t) => {
+  const c = clock(Date.now())
+  const me = keys()
+  const relay = new FakeRelay()
+  relay.most = 60
+  for (const event of junk(me.pub, 130, Math.floor(c.now() / 1000))) relay.inject(event)
+  const carrier = new NostrCarrier(me.secret, { now: c.now, known: () => true })
+  const socket = relay.connect()
+  const write = socket.write.bind(socket)
+  socket.write = (data) => {
+    if (!data.startsWith('["REQ","dm-older"')) return write(data)
+    socket.raw(JSON.stringify(['CLOSED', 'dm-older', 'rate-limited: slow down']))
+    return true
+  }
+  carrier.attach(relay.url, socket)
+  await settle()
+  t.is(carrier.state, 'on')
+  const them = new NostrCarrier(keys().secret, { now: c.now })
+  them.attach(relay.url, relay.connect())
+  await settle()
+  them.send(peer({ nostr: [me.pub] }), { text: 'hi' })
+  await settle()
+  t.is(carrier.toJSON().relays![relay.url], null, 'for all of it')
+})
+
+test('more than we ask for is said, and what is newest still comes', async (t) => {
+  const c = clock(Date.now())
+  const me = keys()
+  const relay = new FakeRelay()
+  relay.most = 60
+  for (const event of junk(me.pub, 130, Math.floor(c.now() / 1000))) relay.inject(event)
+  const carrier = new NostrCarrier(me.secret, { now: c.now, pages: 2 })
+  const skipped: any[] = []
+  carrier.on('skipped', (url: any) => skipped.push(url))
+  carrier.attach(relay.url, relay.connect())
+  await settle()
+  t.alike(skipped, [relay.url])
+  t.is(carrier.state, 'on')
+})
+
+test('refused while it takes our auth in, whatever it says, is asked again after', async (t) => {
+  const { me, relay, carrier } = await setup()
+  const refused: any[] = []
+  carrier.on('refused', (...said: any[]) => refused.push(said))
+  const socket = relay.connect()
+  const write = socket.write.bind(socket)
+  let first = true
+  socket.write = (data) => {
+    if (!data.startsWith('["REQ"') || !first) return write(data)
+    first = false
+    // After the challenge, before our auth is taken.
+    queueMicrotask(() => socket.raw('["CLOSED","dm","restricted: log in to read these"]'))
+    return true
+  }
+  carrier.attach(relay.url, socket)
+  await settle()
+  t.alike(refused, [])
+  t.is(carrier.state, 'on')
+  t.is(socket.authed, me.pub)
+})
+
+test('one that refused us stays off, whatever else it says', async (t) => {
+  const { relay, carrier } = await setup()
+  const [socket] = relay.sockets
+  socket.raw('["CLOSED","dm","error: no"]')
+  socket.raw('["EOSE","dm"]')
+  await settle()
+  t.is(carrier.up(relay.url), false)
 })

@@ -41,7 +41,7 @@ export async function ask(
   await lock.wait()
   try {
     await machine.open()
-    if (machine.clockOff()) {
+    if (await machine.clockOff()) {
       throw new Problem(
         "This machine's clock is wrong, so it can't tell a new answer from an old one."
       )

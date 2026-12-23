@@ -1,123 +1,121 @@
 import EventEmitter from 'bare-events'
-import PrivateNtfyCarrier from 'anypath/ntfy/private'
+import OverNostr from './over-nostr.ts'
+import OverNtfy from './over-ntfy.ts'
 import Problem from './problem.ts'
-import type { PrivateNtfyState } from 'anypath/ntfy/private'
-import type { Sent } from 'anypath'
+import type { InboxState } from './home.ts'
 import type Home from './home.ts'
 import type { Person } from './home.ts'
+import type { Over } from './over.ts'
 import type { Net } from './types.ts'
-
-const REASONS: Record<string, string> = {
-  NTFY_UNREACHABLE: "couldn't reach the server",
-  NTFY_401: "the server wouldn't take it: it wants a login",
-  NTFY_403: "the server wouldn't take it: posting there isn't allowed",
-  NTFY_413: 'the server says it is too long',
-  NTFY_429: 'the server says too many messages, try again later',
-  PUSH_GONE: "their phone's address is gone: link again",
-  TOO_LONG: 'it is too long for one message'
-}
 
 // How far apart two clocks may be, ours and the server's or a person's.
 export const APART = 2 * 60_000
+// A message nobody took or refused in this long failed.
+const ANSWER = 35_000
 
-// This machine on ntfy: its inbox followed, and followed again after a drop,
-// and messages to the people it's linked with.
+// This machine, on ntfy or Nostr as it was set up: its inbox followed, and
+// messages to the people it's linked with.
 //
 // Events: message (Incoming), update, log (text).
 export default class Machine extends EventEmitter {
   home: Home
-  carrier: PrivateNtfyCarrier
+  over: Over
   now: () => number
 
-  _server: string
   _problem: string | null
-  _wait: number
-  _timer: any
-  _closed: boolean
 
   // `follow`: read the inbox too, from where `state` stopped, or from now.
   constructor(
     home: Home,
     net: Net,
-    opts: { now?: () => number; follow?: boolean; state?: PrivateNtfyState } = {}
+    opts: { now?: () => number; follow?: boolean; linking?: boolean; state?: InboxState } = {}
   ) {
     super()
 
     const config = home.config()!
     this.home = home
     this.now = opts.now ?? Date.now
-
-    this._server = config.server
     this._problem = null
-    this._wait = 1000
-    this._timer = null
-    this._closed = false
 
     net.on('problem', (text: any) => {
       this._problem = text
     })
-    this.carrier = new PrivateNtfyCarrier(home.secret(), net, net.post, {
+    const over = {
       now: this.now,
-      way: (key) => home.person(key)?.way ?? null,
-      inbox: opts.follow ? config.inbox : undefined,
+      follow: opts.follow === true,
+      linking: opts.linking === true,
       state: opts.state
+    }
+    this.over =
+      'relays' in config
+        ? new OverNostr(home, config, net, over)
+        : new OverNtfy(home, config, net, over)
+    this.over.on('message', (msg) => this.emit('message', msg))
+    this.over.on('update', () => {
+      if (this.live) this._problem = null
+      this.emit('update')
     })
-    this.carrier.on('message', (msg) => this.emit('message', msg))
-    this.carrier.on('update', () => this._onupdate())
+    this.over.on('log', (text) => {
+      const why = this.live || this._problem === null ? '' : ': ' + this._problem
+      this.emit('log', text + why)
+    })
+  }
+
+  get live(): boolean {
+    return this.over.carrier.live()
   }
 
   // Once the inbox is followed, so nothing from here on is missed.
-  async open(timeout = 20_000): Promise<void> {
-    if (this.carrier.live()) return
-    await new Promise<void>((resolve, reject) => {
-      const done = () => {
-        clearTimeout(timer)
-        this.off('update', onupdate)
-      }
-      const onupdate = () => {
-        if (!this.carrier.live()) return
-        done()
-        resolve()
-      }
-      const timer = setTimeout(() => {
-        done()
-        const why = this._problem === null ? '' : ': ' + this._problem
-        reject(new Problem("Can't read from " + this._server + why))
-      }, timeout)
-      this.on('update', onupdate)
-    })
+  open(timeout = 20_000): Promise<void> {
+    return this._until(() => this.over.ready, "Can't read from ", timeout)
   }
 
   // Whether our clock is too far from the server's to tell how old a message
   // is: a small computer's can start hours behind after a power cut.
-  clockOff(): boolean {
-    return Math.abs(this.carrier.skew(this._server)) > APART
+  async clockOff(): Promise<boolean> {
+    return Math.abs(await this.over.skew()) > APART
   }
 
   // Null once the server has it, else why not, in words.
-  send(person: Person, text: string): Promise<string | null> {
-    const peer = { channel: false, addresses: { [this.carrier.name]: [person.key] } }
-    const sent = this.carrier.send(peer, { text })
-    if (sent.state !== 'sending') return Promise.resolve(why(sent))
-    return new Promise((resolve) => {
-      const onsent = (s: any) => {
-        if (s !== sent) return
-        this.carrier.off('sent', onsent)
-        resolve(why(sent))
-      }
-      this.carrier.on('sent', onsent)
-    })
+  async send(person: Person, text: string): Promise<string | null> {
+    try {
+      await this._until(() => this.over.sends, "couldn't connect to ", 20_000)
+    } catch (err: any) {
+      return err.message
+    }
+    const { carrier } = this.over
+    const peer = { channel: false, addresses: { [carrier.name]: [person.key] } }
+    const sent = carrier.send(peer, { text, written: this.now() })
+    if (sent.state === 'sending') {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer)
+          carrier.off('sent', onsent)
+          resolve()
+        }
+        const onsent = (s: any) => {
+          if (s === sent) done()
+        }
+        const timer = setTimeout(done, ANSWER)
+        carrier.on('sent', onsent)
+      })
+    }
+    if (sent.state === 'sending') return 'no answer from ' + this.over.where
+    if (sent.state !== 'failed') return null
+    return sent.reason === 'TOO_LONG'
+      ? 'it is too long for one message'
+      : this.over.why(sent.reason!)
   }
 
   // As much of the start of `text` as fits in one message.
   cut(person: Person, text: string): string {
-    if (this.carrier.fits(person.key, text)) return text
+    if (this.over.fits(person.key, text)) return text
     const letters = [...text]
     let low = 0
-    let high = Math.min(letters.length, this.carrier.caps.text)
+    let high = Math.min(letters.length, this.over.carrier.caps.text)
     while (low < high) {
       const middle = Math.ceil((low + high) / 2)
-      const fits = this.carrier.fits(person.key, letters.slice(0, middle).join('') + '…')
+      const fits = this.over.fits(person.key, letters.slice(0, middle).join('') + '…')
       if (fits) low = middle
       else high = middle - 1
     }
@@ -125,29 +123,35 @@ export default class Machine extends EventEmitter {
   }
 
   close(): void {
-    this._closed = true
-    clearTimeout(this._timer)
-    this.carrier.close()
+    this.over.close()
   }
 
-  _onupdate(): void {
-    this.emit('update')
-    if (this.carrier.live()) {
-      if (this._wait > 1000) this.emit('log', 'connected again')
-      this._wait = 1000
-      this._problem = null
-    } else if (this.carrier.state === 'off' && !this._closed && this._timer === null) {
-      this.emit('log', 'not connected' + (this._problem === null ? '' : ': ' + this._problem))
-      this._timer = setTimeout(() => {
-        this._timer = null
-        this.carrier.reconnect(this._server)
-      }, this._wait)
-      this._wait = Math.min(this._wait * 2, 60_000)
-    }
+  async _until(ready: () => boolean, problem: string, timeout: number): Promise<void> {
+    if (ready()) return
+    await new Promise<void>((resolve, reject) => {
+      const done = () => {
+        clearTimeout(timer)
+        this.off('update', onupdate)
+        this.over.off('reading', onreading)
+      }
+      const onupdate = () => {
+        if (!ready()) return
+        done()
+        resolve()
+      }
+      const late = () => {
+        done()
+        const why = this._problem === null ? '' : ': ' + this._problem
+        reject(new Problem(problem + this.over.where + why))
+      }
+      let timer = setTimeout(late, timeout)
+      // Only as long as nothing comes.
+      const onreading = () => {
+        clearTimeout(timer)
+        timer = setTimeout(late, timeout)
+      }
+      this.on('update', onupdate)
+      this.over.on('reading', onreading)
+    })
   }
-}
-
-function why(sent: Sent): string | null {
-  if (sent.state !== 'failed') return null
-  return REASONS[sent.reason!] ?? 'the server said ' + sent.reason!.replace('NTFY_', '')
 }

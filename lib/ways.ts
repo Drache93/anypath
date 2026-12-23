@@ -3,15 +3,17 @@ import type { Data } from './types.ts'
 
 // How to reach one end over ntfy: a topic it follows, or a push endpoint
 // that wakes it (its push app's, with the keys to push there).
-export type Way = { topic: string } | { push: Subscription; vapid: Vapid }
+export type NtfyWay = { topic: string } | { push: Subscription; vapid: Vapid }
 
-// What one end shows the other to be added: its key, the topic it follows and
-// what it calls itself. Safe to show, but anyone who has it can write to it.
-export interface Invite {
-  key: string
-  inbox: string
-  name: string
-}
+// Or over Nostr: the relays it reads.
+export type NostrWay = { relays: string[] }
+
+export type Way = NtfyWay | NostrWay
+
+// What one end shows the other to be added: its key, where it reads (a topic
+// on ntfy, or Nostr relays) and what it calls itself. Safe to show, but anyone
+// who has it can write to it.
+export type Invite = { key: string; name: string } & ({ inbox: string } | NostrWay)
 
 // An end telling the other how to reach it, sent sealed as data.
 export interface Hello {
@@ -23,12 +25,16 @@ const SCHEME = 'anypath://add?'
 const HELLO = 'anypath/hello'
 // Longer than any real URL, key or name.
 const LONG = 500
+// Relays one end may name.
+export const MOST_RELAYS = 5
 
-export function invite({ key, inbox, name }: Invite): string {
-  const parts = { key, inbox, name }
+export function invite(made: Invite): string {
+  const { key, name } = made
+  const where =
+    'relays' in made ? made.relays.map((url) => ['relay', url]) : [['inbox', made.inbox]]
   return (
     SCHEME +
-    Object.entries(parts)
+    [['key', key], ...where, ['name', name]]
       .map(([k, v]) => k + '=' + encodeURIComponent(v))
       .join('&')
   )
@@ -38,19 +44,24 @@ export function invite({ key, inbox, name }: Invite): string {
 export function parseInvite(text: string): Invite | null {
   if (!text.startsWith(SCHEME) || text.length > LONG * 3) return null
   const parts = new Map<string, string>()
+  const relays: string[] = []
   try {
     for (const part of text.slice(SCHEME.length).split('&')) {
       const i = part.indexOf('=')
-      parts.set(part.slice(0, i), decodeURIComponent(part.slice(i + 1)))
+      const value = decodeURIComponent(part.slice(i + 1))
+      if (part.slice(0, i) === 'relay') relays.push(value)
+      else parts.set(part.slice(0, i), value)
     }
   } catch {
     return null
   }
   const key = parts.get('key')
   const inbox = parts.get('inbox')
-  const name = parts.get('name') ?? ''
-  if (key === undefined || !/^[0-9a-f]{64}$/.test(key) || !isUrl(inbox)) return null
-  return { key, inbox, name: cleanName(name) }
+  const name = cleanName(parts.get('name') ?? '')
+  if (key === undefined || !/^[0-9a-f]{64}$/.test(key)) return null
+  // One or the other: never two ways to choose from.
+  if (inbox === undefined) return areRelays(relays) ? { key, relays, name } : null
+  return isUrl(inbox) && relays.length === 0 ? { key, inbox, name } : null
 }
 
 export function hello({ name, way }: Hello): Data {
@@ -74,6 +85,7 @@ export function parseHello(data: Data): Hello | null {
 // Only what's needed, checked, as it came from elsewhere.
 function parseWay(way: any): Way | null {
   if (isUrl(way?.topic)) return { topic: way.topic }
+  if (areRelays(way?.relays)) return { relays: [...way.relays] }
   const { push, vapid } = way ?? {}
   if (!isUrl(push?.endpoint)) return null
   // A P-256 public key is 65 bytes, a private one 32, an auth secret 16.
@@ -85,8 +97,13 @@ function parseWay(way: any): Way | null {
   }
 }
 
-function isUrl(url: unknown): url is string {
-  if (typeof url !== 'string' || url.length > LONG || !/^https?:\/\/[^/]/.test(url)) return false
+function areRelays(relays: unknown): relays is string[] {
+  if (!Array.isArray(relays) || relays.length === 0 || relays.length > MOST_RELAYS) return false
+  return relays.every((url) => isUrl(url, /^wss?:\/\/[^/]/))
+}
+
+function isUrl(url: unknown, start = /^https?:\/\/[^/]/): url is string {
+  if (typeof url !== 'string' || url.length > LONG || !start.test(url)) return false
   try {
     new URL(url)
     return true

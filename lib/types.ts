@@ -123,6 +123,9 @@ export interface Incoming {
   // When its sender says they wrote it, where a carrier knows: Nostr's
   // date signed inside the seal. Never later than when it came in.
   written?: number
+  // The same date as its sender signed it, even if later than now, for an app
+  // that acts only on what was just said. Nostr's.
+  signed?: number
   // The carrier's own name for it, the same however often it arrives,
   // where it has one (lib/log.ts: the log and index).
   id?: string
@@ -133,7 +136,8 @@ export interface Incoming {
   // that takes several (lib/log.ts). Absent when that isn't known.
   link?: string
   // Said before we were listening, and passed on now: what a relay replays
-  // from the last hour when a channel is followed.
+  // from the last hour when a channel is followed, or held for us on Nostr
+  // while we weren't connected.
   old?: boolean
   // On Nostr, the relay the first copy came from.
   relay?: string

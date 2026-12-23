@@ -99,7 +99,7 @@ test('ask: a second question waits for the first', async (t) => {
 test('a long text is cut to what fits, never inside a letter', async (t) => {
   const { machine, person } = await start(t)
   const cut = machine.cut(person, '😀'.repeat(2000))
-  t.ok(machine.carrier.fits(person.key, cut))
+  t.ok(machine.over.fits(person.key, cut))
   t.ok(/^(😀)+…$/u.test(cut))
   t.is(machine.cut(person, 'short'), 'short')
 })
