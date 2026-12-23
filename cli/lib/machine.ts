@@ -97,7 +97,11 @@ export default class Machine extends EventEmitter {
     }
     const { carrier } = this.over
     const peer = { channel: false, addresses: { [carrier.name]: [person.key] } }
-    const sent = carrier.send(peer, { ...out, written: this.now() })
+    // The text starts with the source, so with no room for it beside that too,
+    // it's left out.
+    const room = out.source === undefined || this.over.fits(person.key, out.text, out)
+    const beside = room ? {} : { source: undefined }
+    const sent = carrier.send(peer, { ...out, ...beside, written: this.now() })
     if (sent.ref !== undefined) going(sent.ref)
     if (sent.state === 'sending') {
       await new Promise<void>((resolve) => {

@@ -291,3 +291,13 @@ test('ask: a reply to what was said of an earlier question is not for this one',
   t.is(await second, null)
   t.ok(phone.got.some((text) => /earlier question/.test(text)))
 })
+
+test('send: with no room to say what it is from beside the text, only the text does', async (t) => {
+  const { phone, machine, person } = await start(t)
+  const prefix = 'backup: '
+  const fits = machine.cut(person, prefix + 'x'.repeat(3000))
+  t.is(await machine.send(person, fits.slice(prefix.length), 'backup'), null)
+  await until(() => phone.got.length > 0)
+  t.is(phone.got[0], fits)
+  t.absent('source' in phone.messages[0])
+})
