@@ -12,7 +12,8 @@ export interface OverOptions {
 }
 
 // What a machine is on: an ntfy server, or Nostr relays. Events: message
-// (Incoming, with `at` as its writer signed it), update, log (text).
+// (Incoming, with `at` as its writer signed it), update, reading
+// (while it takes long), log (text).
 export interface Over extends EventEmitter {
   carrier: Carrier
   // The server or relays, to name in an error.

@@ -992,3 +992,12 @@ test('refused while it takes our auth in, whatever it says, is asked again after
   t.is(carrier.state, 'on')
   t.is(socket.authed, me.pub)
 })
+
+test('one that refused us stays off, whatever else it says', async (t) => {
+  const { relay, carrier } = await setup()
+  const [socket] = relay.sockets
+  socket.raw('["CLOSED","dm","error: no"]')
+  socket.raw('["EOSE","dm"]')
+  await settle()
+  t.is(carrier.up(relay.url), false)
+})

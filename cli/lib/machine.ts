@@ -132,18 +132,26 @@ export default class Machine extends EventEmitter {
       const done = () => {
         clearTimeout(timer)
         this.off('update', onupdate)
+        this.over.off('reading', onreading)
       }
       const onupdate = () => {
         if (!ready()) return
         done()
         resolve()
       }
-      const timer = setTimeout(() => {
+      const late = () => {
         done()
         const why = this._problem === null ? '' : ': ' + this._problem
         reject(new Problem(problem + this.over.where + why))
-      }, timeout)
+      }
+      let timer = setTimeout(late, timeout)
+      // Only as long as nothing comes.
+      const onreading = () => {
+        clearTimeout(timer)
+        timer = setTimeout(late, timeout)
+      }
       this.on('update', onupdate)
+      this.over.on('reading', onreading)
     })
   }
 }

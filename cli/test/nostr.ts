@@ -11,9 +11,11 @@ import { FakeTerminal, NostrPhone, RELAY, setupNostr, settle, until } from './fa
 
 const HOUR = 60 * 60_000
 
-async function start(t: any, opts: { relays?: string[] } = {}) {
+// `ahead`: the relay's clock of this machine's (ms).
+async function start(t: any, opts: { relays?: string[]; ahead?: number } = {}) {
   const all = await setupNostr(t, opts)
   const { home, net, now } = all
+  net.ahead = opts.ahead ?? null
   const machine = new Machine(home, net, { now, follow: true })
   t.teardown(() => machine.close())
   const reads = async (opts = {}) => {
@@ -113,8 +115,7 @@ test('nostr: ask, past what a relay still has from before', async (t) => {
 })
 
 test('nostr: with the clock here wrong, it does not ask', async (t) => {
-  const { net, machine, person } = await start(t)
-  net.ahead = HOUR
+  const { machine, person } = await start(t, { ahead: HOUR })
   await t.exception(ask(machine, person, 'Go?', { timeout: 50 }), /clock is wrong/)
 })
 
@@ -243,8 +244,7 @@ test('nostr: a relay that stops serving is connected to again', async (t) => {
 })
 
 test('nostr: a clock put right since is asked about again', async (t) => {
-  const { net, machine } = await start(t)
-  net.ahead = HOUR
+  const { net, machine } = await start(t, { ahead: HOUR })
   await machine.open()
   t.ok(await machine.clockOff())
   const real = Date.now

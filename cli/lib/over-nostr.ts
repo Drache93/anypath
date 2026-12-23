@@ -62,7 +62,8 @@ export default class OverNostr extends EventEmitter implements Over {
   // Our clock's error as the first relay to say had it, and how far apart our
   // clock and one nobody sets were then: another distance, and ours was set
   // since, or this computer slept.
-  _skew: { ms: number; apart: number } | null
+  // `told` false: none of them says.
+  _skew: { ms: number; apart: number; told: boolean } | null
   _asking: Promise<void> | null
   _late: boolean
   _grace: any
@@ -102,14 +103,17 @@ export default class OverNostr extends EventEmitter implements Over {
         return way !== undefined && 'relays' in way ? way.relays : []
       },
       strangerLimit: opts.linking ? STRANGERS : undefined,
-      pages: PAGES
+      // What it held before isn't for us, then.
+      pages: state === undefined ? 1 : PAGES
     })
     this.carrier.on('refused', (url: any, reason: any) => {
       net.emit('problem', 'it said "' + cleanName(reason) + '"')
       // Connected again, after a while.
       this.carrier.detach(url)
     })
+    this.carrier.on('reading', () => this.emit('reading'))
     this.carrier.on('skipped', (url: any) => {
+      if (this.carrier.pages === 1) return
       this.emit('log', url + ' holds too many messages for this machine: the oldest were not read')
     })
     this.carrier.on('message', (msg: any) => this._onmessage(msg))
@@ -157,7 +161,7 @@ export default class OverNostr extends EventEmitter implements Over {
 
   _connect(relay: Relay): void {
     relay.timer = null
-    if (!this._timed()) void this._ask()
+    if (!this._timed() || !this._skew!.told) void this._ask()
     const socket = this._net.relay(relay.url)
     this.carrier.attach(relay.url, socket)
     socket.on('close', () => {
@@ -183,6 +187,8 @@ export default class OverNostr extends EventEmitter implements Over {
     if (this.carrier.live() && this._grace === null) {
       this._grace = setTimeout(() => {
         this._late = true
+        // From here on, all it held while we were away is.
+        this.carrier.pages = PAGES
         this.emit('update')
       }, GRACE)
     }
@@ -198,8 +204,12 @@ export default class OverNostr extends EventEmitter implements Over {
   _ask(): Promise<void> {
     this._asking ??= new Promise<void>((resolve) => {
       this._skew = null
+      let ended = false
       const done = () => {
+        if (ended) return
+        ended = true
         clearTimeout(timer)
+        this._skew ??= { ms: 0, apart: apart(), told: false }
         this._asking = null
         resolve()
       }
@@ -207,7 +217,7 @@ export default class OverNostr extends EventEmitter implements Over {
       const all = this._relays.map(async ({ url }) => {
         const ms = await this._net.skew(url)
         if (ms === null || this._skew !== null) return
-        this._skew = { ms, apart: apart() }
+        this._skew = { ms, apart: apart(), told: true }
         done()
       })
       Promise.all(all).then(done)

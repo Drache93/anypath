@@ -130,7 +130,8 @@ interface Pending {
 // Events: update, sent (Sent), message (Incoming), refused (url, reason, was)
 // when a relay stays connected but won't serve us, `was` if it did until now:
 // it's off until the app attaches it again. skipped (url) when a relay holds
-// more for us than we asked it for, and the oldest weren't read.
+// more for us than we asked it for, and the oldest weren't read. reading (url)
+// each time it's asked for older ones, which can take a while.
 export default class NostrCarrier extends EventEmitter {
   name: string
   caps: Caps
@@ -408,8 +409,8 @@ export default class NostrCarrier extends EventEmitter {
   // One answer is in: ask for what's older, if there may be more.
   _paged(relay: Relay): void {
     const { before, until, count, oldest } = relay.page
-    if (count < LONG || oldest === Infinity) return this._served(relay)
-    if (before + 1 >= this.pages) {
+    if (count < LONG) return this._served(relay)
+    if (before + 1 >= this.pages || oldest === Infinity) {
       this._served(relay)
       this.emit('skipped', relay.url)
       return
@@ -425,6 +426,7 @@ export default class NostrCarrier extends EventEmitter {
     }
     this._request(relay)
     this._patient(relay, () => this._cutoff(relay))
+    this.emit('reading', relay.url)
   }
 
   // It serves us, but won't go further back for now.
@@ -471,8 +473,9 @@ export default class NostrCarrier extends EventEmitter {
     const reason = typeof c === 'string' ? c : ''
     if (type === 'AUTH' && typeof a === 'string') this._auth(relay, a)
     else if (type === 'OK' && typeof a === 'string') this._ok(relay, a, b === true, reason)
-    else if (type === 'EOSE' && a === relay.page.id && !relay.on) this._paged(relay)
-    else if (type === 'CLOSED' && typeof a === 'string') this._closed(relay, a, b)
+    else if (type === 'EOSE' && a === relay.page.id && !relay.on) {
+      if (relay.subscribed) this._paged(relay)
+    } else if (type === 'CLOSED' && typeof a === 'string') this._closed(relay, a, b)
     else if (type === 'EVENT' && (a === this._subId || a === relay.page.id)) {
       if (a === relay.page.id && !relay.on) {
         relay.page.count++
@@ -498,21 +501,22 @@ export default class NostrCarrier extends EventEmitter {
         return this._subscribe(relay)
       }
       this._refused(relay, reason)
-    } else if (id === relay.page.id && !relay.on) {
+    } else if (id === relay.page.id && !relay.on && relay.subscribed) {
       this._cutoff(relay)
     }
   }
 
   _auth(relay: Relay, challenge: string): void {
     const event = pure.finalizeEvent(nip42.makeAuthEvent(relay.url, challenge), this._secret)
-    this._hurry(relay)
     relay.authId = event.id
+    if (!relay.on) this._patient(relay, () => this._refused(relay, 'no answer to our auth'))
     relay.socket.write(JSON.stringify(['AUTH', event]))
   }
 
   _ok(relay: Relay, id: string, ok: boolean, reason: string): void {
     if (id === relay.authId) {
       relay.authId = null
+      this._hurry(relay)
       relay.authed = ok
       if (relay.subscribed) return
       // Refused before auth: ask again now we're known.
