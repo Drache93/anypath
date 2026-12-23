@@ -1,7 +1,7 @@
 import EventEmitter from 'bare-events'
 import b4a from 'b4a'
 import c from 'compact-encoding'
-import Protomux from 'protomux'
+import muxer from './mux.ts'
 import type { Caps, CarrierState, Incoming, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
 
 export type Mode = 'text' | 'replicate'
@@ -106,7 +106,7 @@ const STATES: Record<string, CarrierState> = {
 // the other end answers that it has it.
 //
 // Events: update, sent (Sent), message (Incoming), connection (conn, { via,
-// caps }).
+// caps }), warning (err) when a peer was dropped over what it sent.
 export default class StreamCarrier extends EventEmitter {
   name: string
   caps: Caps
@@ -212,11 +212,16 @@ export default class StreamCarrier extends EventEmitter {
     const key = b4a.toString(conn.remotePublicKey, 'hex')
     const link: Link = { conn, text: null }
     // A peer sending what we refuse is hung up on, which errors the
-    // connection: that's theirs to lose, not ours to throw.
-    conn.on('error', noop)
+    // connection: that's theirs to lose, not ours to throw. Said, as it may be
+    // a fault of ours.
+    conn.on('error', (err: any) => {
+      if (err.cause) this.emit('warning', err)
+    })
+    // Before the app has it, whatever goes over it.
+    const mux = muxer(conn)
 
     if (this.modes.includes('text')) {
-      const channel = Protomux.from(conn).createChannel({ protocol: 'anypath/text' })
+      const channel = mux.createChannel({ protocol: 'anypath/text' })
       link.text = channel.addMessage({
         encoding: wire(this.caps.text),
         onmessage: (m: Wire) => {
@@ -284,5 +289,3 @@ export default class StreamCarrier extends EventEmitter {
 function randomId(): number {
   return (Math.random() * 0x100000000) >>> 0 || 1
 }
-
-function noop() {}

@@ -2,6 +2,7 @@ import EventEmitter from 'bare-events'
 import b4a from 'b4a'
 import c from 'compact-encoding'
 import { blake2b } from '@noble/hashes/blake2.js'
+import muxer from './mux.ts'
 import type { Caps, CarrierState, Incoming, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
 
 // The slices of a Corestore and its Hypercores this uses. The app owns the
@@ -345,6 +346,7 @@ export default class LogCarrier extends EventEmitter {
     key: Uint8Array = conn.remotePublicKey,
     opts: { link?: string } = {}
   ): void {
+    muxer(conn)
     const device = b4a.toString(key, 'hex')
     const conns = this._connections.get(device) ?? new Set()
     conns.add(conn)

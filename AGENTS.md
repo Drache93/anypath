@@ -41,6 +41,7 @@ Don't relitigate these without the user.
 | `lib/lora.ts`         | Meshtastic, through a bare-meshtastic `Client`                                                                        |
 | `lib/irc.ts`          | IRC, through any client with the `Irc` shape                                                                          |
 | `lib/stream.ts`       | `StreamCarrier`: messages on a protomux channel, connections for replication                                          |
+| `lib/mux.ts`          | A connection's Protomux: a fault reading what a peer sent costs its connection                                        |
 | `lib/hyperswarm.ts`   | `StreamCarrier` with Hyperswarm's caps                                                                                |
 | `lib/ble.ts`          | `StreamCarrier` with ble-swarm's caps                                                                                 |
 | `lib/nostr.ts`        | Nostr direct messages (NIP-17) over relays, through a socket slice                                                    |

@@ -481,3 +481,31 @@ test('a message failed by a closed connection does not time out as well', async 
   t.is(sent.reason, 'CLOSED')
   t.is(updates.length, 1)
 })
+
+test('a fault in a connection only replicated over is a warning, and costs that connection', async (t) => {
+  const swarm = new FakeSwarm()
+  const carrier = new StreamCarrier(swarm, { name: 'swarm', caps, modes: ['replicate'] })
+  const [a, b] = await pair()
+  swarm.add(a)
+  const fault = new TypeError('not what was expected')
+  const open = (conn: NoiseSecretStream, onmessage: () => void) => {
+    const channel = Protomux.from(conn).createChannel({ protocol: 'app' })
+    const message = channel.addMessage({ encoding: c.raw, onmessage })
+    channel.open()
+    return { channel, message }
+  }
+  // As the app would, on the connection it's handed.
+  const ours = open(a, () => {
+    throw fault
+  })
+  const theirs = open(b, () => {})
+  await Promise.all([ours.channel.fullyOpened(), theirs.channel.fullyOpened()])
+
+  const closed = new Promise((resolve) => a.on('close', resolve))
+  const warned = once(carrier, 'warning')
+  theirs.message.send(b4a.from('hi'))
+  const [err] = (await warned) as [Error]
+  t.is(err.cause, fault)
+  await closed
+  t.absent(carrier.live())
+})
