@@ -27,6 +27,8 @@ Don't relitigate these without the user.
 12. **A machine is just an end with a key.** Nothing in the library or on the wire says "bot": the command in `cli/` and an app on a phone are the same to each other. It goes over ntfy only for now, on a server its owner chooses (none suggested), as that can wake a phone; Nostr may come later.
 13. **What the command may do is bounded.** It listens only to keys someone at its terminal said yes to. `listen` runs a fixed argument list by exact word: no shell, nothing from the message in it, nothing over five minutes old or dated in the future, and a message is saved as read before it runs, so never twice. `ask` takes only an answer signed after its question went out. `read` only prints, from a place of its own, moved once printed: a message may come twice, never not at all. What might answer an open question is held back, not dropped.
 
+14. **What a message answers goes beside its text, never instead.** LoRa has replies of its own; Nostr and the log name the message (`answering`), and the text quotes it too, so older readers, other clients and IRC still say what's answered. The library writes and reads both forms; matching one to a message and drawing it is the app's.
+
 ## Layout
 
 | Path                  | What it is                                                                                                            |
@@ -50,6 +52,7 @@ Don't relitigate these without the user.
 | `lib/seal.ts`         | Sealing and opening those messages (NIP-59), and the wrap that names neither end                                      |
 | `lib/ways.ts`         | How an end is reached; the invite and the hello two ends begin with                                                   |
 | `lib/push.ts`         | Web Push: encrypting to a device (RFC 8291), VAPID, sending                                                           |
+| `lib/replies.ts`      | Replies and reactions as text: written, and read back                                                                 |
 | `lib/keys.ts`         | A key pair, and a key short enough to compare                                                                         |
 | `cli/`                | The `anypath` command for machines with no screen, its own package: the only part here that opens sockets             |
 | `lib/log.ts`          | `LogCarrier`: a conversation as a set of replicated Hypercores, one per device in it                                  |

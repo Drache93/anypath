@@ -86,6 +86,8 @@ interface Entry {
   // with no text, an answer only.
   type: string
   body: string
+  // The message it answers, after those.
+  answering: string
 }
 
 interface Read {
@@ -143,8 +145,13 @@ const TOLD = 1_000
 // The most logs in one conversation: devices of everyone in it.
 export const LOGS = 64
 
-// Room in a block for its time, the lengths, an action's name and an
-// answer naming every log.
+// The longest name of a message answered, in bytes: a log's key and an index,
+// or a Nostr id.
+const MAX_NAME = 96
+
+// Room in a block for its time, the lengths, an action's name, what it
+// answers and an answer naming every log. Readers from before `answering`
+// allow this much too, so it can't grow.
 const OVERHEAD = 128 + LOGS * 40
 
 // A conversation is a set of logs, one written by each device in it: two
@@ -392,8 +399,8 @@ export default class LogCarrier extends EventEmitter {
     // Data goes instead of a line, as on every carrier.
     const entry =
       data.type === ''
-        ? { text: out.text, action: out.action ?? '', ...data }
-        : { text: '', action: '', ...data }
+        ? { text: out.text, action: out.action ?? '', ...data, answering: named(out.answering) }
+        : { text: '', action: '', ...data, answering: '' }
     this._write(id, entry, sent)
     return sent
   }
@@ -443,11 +450,7 @@ export default class LogCarrier extends EventEmitter {
 
   // Appended in turn: each entry's index is what the append says, and an
   // answer goes with it.
-  _write(
-    id: string,
-    entry: { text: string; action: string; type: string; body: string },
-    sent: Sent | null
-  ): void {
+  _write(id: string, entry: Omit<Entry, 'at' | 'seen'>, sent: Sent | null): void {
     const conversation = this._conversations.get(id)!
     if (sent !== null && conversation.timer !== null) {
       clearTimeout(conversation.timer)
@@ -463,6 +466,7 @@ export default class LogCarrier extends EventEmitter {
       this._state.written[id] = length
       for (const read of seen) conversation.told.set(b4a.toString(read.key, 'hex'), read.length)
       if (sent !== null) {
+        sent.ref = b4a.toString(mine.key!, 'hex') + ':' + (length - 1)
         this._pending.set(id + ':' + (length - 1), sent)
         this._state.sent[id] = [...(this._state.sent[id] ?? []), [length - 1, sent.id]]
       }
@@ -494,10 +498,12 @@ export default class LogCarrier extends EventEmitter {
   // Messages sent last run and not yet delivered wait for their answer
   // again, under the same ids.
   _resume(id: string): void {
+    const key = b4a.toString(this._conversations.get(id)!.mine.key!, 'hex')
     for (const [index, sentId] of this._state.sent[id] ?? []) {
       const sent = newSent(this.name)
       sent.id = sentId
       sent.address = id
+      sent.ref = key + ':' + index
       this._pending.set(id + ':' + index, sent)
     }
     this._delivered(id, this._state.answered[id] ?? 0)
@@ -602,6 +608,7 @@ export default class LogCarrier extends EventEmitter {
         // that you wrote it, so they carry none.
         if (!reader.own) msg.proof = { kind: 'key', key }
         if (entry.action !== '' && entry.type === '') msg.action = entry.action
+        if (entry.answering !== '' && entry.type === '') msg.answering = entry.answering
         this.emit('message', msg)
       }
     } finally {
@@ -626,7 +633,7 @@ export default class LogCarrier extends EventEmitter {
       conversation.timer = null
       if (this._conversations.get(id) !== conversation) return
       if (this._seen(conversation).length > 0) {
-        this._write(id, { text: '', action: '', type: '', body: '' }, null)
+        this._write(id, { text: '', action: '', type: '', body: '', answering: '' }, null)
       }
     }, this.answer)
   }
@@ -785,18 +792,20 @@ const ENTRY = {
     c.string.preencode(state, m.text)
     c.string.preencode(state, m.action)
     READS.preencode(state, m.seen)
-    if (m.type === '') return
+    if (m.type === '' && m.answering === '') return
     c.string.preencode(state, m.type)
     c.string.preencode(state, m.body)
+    if (m.answering !== '') c.string.preencode(state, m.answering)
   },
   encode(state: any, m: Entry) {
     c.uint.encode(state, m.at)
     c.string.encode(state, m.text)
     c.string.encode(state, m.action)
     READS.encode(state, m.seen)
-    if (m.type === '') return
+    if (m.type === '' && m.answering === '') return
     c.string.encode(state, m.type)
     c.string.encode(state, m.body)
+    if (m.answering !== '') c.string.encode(state, m.answering)
   },
   decode(state: any): Entry {
     return {
@@ -805,7 +814,8 @@ const ENTRY = {
       action: c.string.decode(state),
       seen: READS.decode(state),
       type: state.start < state.end ? c.string.decode(state) : '',
-      body: state.start < state.end ? c.string.decode(state) : ''
+      body: state.start < state.end ? c.string.decode(state) : '',
+      answering: named(state.start < state.end ? c.string.decode(state) : '')
     }
   }
 }
@@ -820,6 +830,11 @@ function decode(block: Uint8Array, max: number): Entry {
     throw new Error('Entry too big')
   }
   return entry
+}
+
+// The name of a message answered, or none if it's longer than any is.
+function named(answering: string | undefined): string {
+  return answering === undefined || b4a.byteLength(answering) > MAX_NAME ? '' : answering
 }
 
 function randomId(): number {

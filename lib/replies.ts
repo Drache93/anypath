@@ -1,0 +1,47 @@
+// Replies and reactions as text, for where a message can't say what it
+// answers any other way, or is read by someone who sees only its words: ↩️,
+// who said it and its first two words, then the answer, as people on IRC
+// asked for: `↩️ "mirco: and the…": 👍`.
+
+export interface Quoted {
+  // Who said it, as the others know them.
+  name: string
+  // Its first words, as `words` cuts them.
+  words: string
+}
+
+// What goes before the answer. `text` is the whole message answered; with
+// none, as when it was private and this isn't, only who said it.
+export function prefix(name: string, text: string | null): string {
+  if (text === null) return '↩️ ' + name + ': '
+  // Only our own quote marks in it, so `read` can tell where it ends.
+  return '↩️ "' + unmarked(name) + ': ' + words(text) + '": '
+}
+
+// What a message as text says it answers, and the answer itself; null for
+// any that quotes nothing. The name is taken to end at the first colon, and
+// all of it is only a claim.
+export function read(text: string): (Quoted & { answer: string }) | null {
+  const match = /^↩\uFE0F? "([^"]*?): ([^"]*)": /.exec(text)
+  if (match === null) return null
+  return { name: match[1], words: match[2], answer: text.slice(match[0].length) }
+}
+
+// The same reply without the words it quotes: only who said them.
+export function unquoted(text: string): string {
+  const quoted = read(text)
+  return quoted === null ? text : prefix(quoted.name, null) + quoted.answer
+}
+
+// How a reply quotes a message: two words, marked as cut if there were more.
+// Two messages that begin alike are quoted alike.
+export function words(text: string): string {
+  const all = text.trim().split(/\s+/)
+  const two = all.slice(0, 2).join(' ')
+  const cut = two.slice(0, 20)
+  return unmarked(all.length > 2 || cut.length < two.length ? cut + '…' : cut)
+}
+
+function unmarked(text: string): string {
+  return text.replaceAll('"', "'")
+}
