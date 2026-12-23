@@ -78,7 +78,71 @@ test('a message on a followed topic comes in, from that topic', async (t) => {
   server.post('other', 'not ours')
   await settle()
 
-  t.alike(got, [{ via: 'ntfy', from: ALERTS, to: ALERTS, text: 'front door: door opened' }])
+  t.alike(got, [
+    {
+      via: 'ntfy',
+      from: ALERTS,
+      to: ALERTS,
+      text: 'front door: door opened',
+      alert: { title: 'front door', body: 'door opened' }
+    }
+  ])
+})
+
+test('an alert comes with what its sender laid out', async (t) => {
+  const { server, carrier } = setup()
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m))
+  await settle()
+
+  const url = SERVER + '/file/abc.jpg'
+  server.post('alerts', 'someone is there', {
+    title: 'front door',
+    priority: 5,
+    tags: ['warning', 'porch'],
+    click: 'https://cam.example.org/front',
+    attachment: { name: 'front.jpg', url, type: 'image/jpeg', size: 1234 },
+    actions: [{ action: 'http', label: 'open', url: 'http://192.168.1.1/open' }]
+  })
+  server.post('alerts', 'plain', { priority: 3, tags: [] })
+  await settle()
+
+  t.alike(got[0].alert, {
+    title: 'front door',
+    body: 'someone is there',
+    priority: 5,
+    tags: ['warning', 'porch'],
+    click: 'https://cam.example.org/front',
+    file: { name: 'front.jpg', url, type: 'image/jpeg' },
+    buttons: 1
+  })
+  t.alike(got[1].alert, { body: 'plain' }, 'nothing said, nothing there')
+})
+
+test("an alert's parts that make no sense are left out, its words kept", async (t) => {
+  const { server, carrier } = setup()
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m))
+  await settle()
+
+  server.post('alerts', 'still here', {
+    title: '😀'.repeat(300),
+    priority: 9,
+    tags: [1, '', 'ok', null],
+    click: { url: 'x' },
+    attachment: { name: 'x' },
+    actions: 'none'
+  })
+  server.post('alerts', 'and here', { tags: 'warning', click: 'x'.repeat(5000), attachment: null })
+  // A line break or a mark that turns text round would hide where it goes.
+  server.post('alerts', 'hid', { click: 'https://evil.example/\na.bank.example' })
+  server.post('alerts', 'hid too', { click: 'https://evil.example/\u202emoc' })
+  await settle()
+
+  t.alike(got[0].alert, { title: '😀'.repeat(250), body: 'still here', tags: ['ok'] })
+  t.alike(got[1].alert, { body: 'and here' })
+  t.alike(got[2].alert, { body: 'hid' })
+  t.alike(got[3].alert, { body: 'hid too' })
 })
 
 test('the same message twice comes in once', async (t) => {
