@@ -2,7 +2,7 @@
 
 Messages from a server, a script or anything with no screen to your phone, and your answers back. They go through an [ntfy](https://ntfy.sh) server you choose, best one of your own, sealed so that the server can't read them and signed so that your phone knows which machine wrote.
 
-The other end is an app built on anypath that takes this machine's address. This is new: until your app does, there is nothing to link with.
+The other end is an app built on anypath that takes this machine's address, such as [ekho](https://github.com/Casaide/ekho/wiki/Machines) on Android.
 
 ## Installation
 

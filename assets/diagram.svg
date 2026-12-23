@@ -1,36 +1,44 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 400" width="820" height="400" role="img" aria-label="Your app talks to anypath, which talks to LoRa, IRC, Hyperswarm, Bluetooth, sound and, next, Nostr">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 506" width="820" height="506" role="img" aria-label="Your app talks to anypath, which talks to LoRa, Bluetooth, sound, Hyperswarm, Nostr, IRC, Bitchat places and ntfy">
 <title>How anypath fits in</title>
 <defs><linearGradient id="lit" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2dd4bf"/><stop offset="1" stop-color="#22c55e"/></linearGradient></defs>
-<rect x="1" y="1" width="818" height="398" rx="20" fill="#0f172a" stroke="#334155" stroke-width="2"/>
-<rect x="36" y="150.0" width="170" height="100" rx="14" fill="#1e293b" stroke="#475569" stroke-width="2"/>
-<text x="121" y="192.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="20" font-weight="600" fill="#f8fafc">Your app</text>
-<text x="121" y="218.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#94a3b8">contacts, threads, UI</text>
-<path d="M206 200.0 H 262" stroke="#94a3b8" stroke-width="3" fill="none"/><path d="M262 193.0 L 274 200.0 L 262 207.0 Z" fill="#94a3b8"/>
-<rect x="276" y="140.0" width="200" height="120" rx="16" fill="#0b1220" stroke="url(#lit)" stroke-width="3"/>
-<text x="376" y="194.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="24" font-weight="700" fill="#f8fafc">anypath</text>
-<text x="376" y="222.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#5eead4">options · route · send · peers</text>
-<path d="M476 200 C 503 200, 503 57.0, 530 57.0" stroke="#2dd4bf" stroke-width="2.5" fill="none"/>
+<rect x="1" y="1" width="818" height="504" rx="20" fill="#0f172a" stroke="#334155" stroke-width="2"/>
+<rect x="36" y="203.0" width="170" height="100" rx="14" fill="#1e293b" stroke="#475569" stroke-width="2"/>
+<text x="121" y="245.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="20" font-weight="600" fill="#f8fafc">Your app</text>
+<text x="121" y="271.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#94a3b8">contacts, threads, UI</text>
+<path d="M206 253.0 H 262" stroke="#94a3b8" stroke-width="3" fill="none"/><path d="M262 246.0 L 274 253.0 L 262 260.0 Z" fill="#94a3b8"/>
+<rect x="276" y="193.0" width="200" height="120" rx="16" fill="#0b1220" stroke="url(#lit)" stroke-width="3"/>
+<text x="376" y="247.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="24" font-weight="700" fill="#f8fafc">anypath</text>
+<text x="376" y="275.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#5eead4">options · route · send · peers</text>
+<path d="M476 253.0 C 503 253.0, 503 57, 530 57" stroke="#2dd4bf" stroke-width="2.5" fill="none"/>
 <rect x="530" y="34" width="260" height="46" rx="10" fill="#1e293b" stroke="#334155" stroke-width="2"/>
-<text x="546" y="62.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">LoRa</text>
-<text x="774" y="62.0" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">Meshtastic radio</text>
-<path d="M476 200 C 503 200, 503 113.0, 530 113.0" stroke="#2dd4bf" stroke-width="2.5" fill="none"/>
+<text x="546" y="62" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">LoRa</text>
+<text x="774" y="62" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">Meshtastic radio</text>
+<path d="M476 253.0 C 503 253.0, 503 113, 530 113" stroke="#2dd4bf" stroke-width="2.5" fill="none"/>
 <rect x="530" y="90" width="260" height="46" rx="10" fill="#1e293b" stroke="#334155" stroke-width="2"/>
-<text x="546" y="118.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">IRC</text>
-<text x="774" y="118.0" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">server and bridges</text>
-<path d="M476 200 C 503 200, 503 169.0, 530 169.0" stroke="#2dd4bf" stroke-width="2.5" fill="none"/>
+<text x="546" y="118" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">Bluetooth</text>
+<text x="774" y="118" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">phones close by</text>
+<path d="M476 253.0 C 503 253.0, 503 169, 530 169" stroke="#2dd4bf" stroke-width="2.5" fill="none"/>
 <rect x="530" y="146" width="260" height="46" rx="10" fill="#1e293b" stroke="#334155" stroke-width="2"/>
-<text x="546" y="174.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">Hyperswarm</text>
-<text x="774" y="174.0" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">the internet, P2P</text>
-<path d="M476 200 C 503 200, 503 225.0, 530 225.0" stroke="#2dd4bf" stroke-width="2.5" fill="none"/>
+<text x="546" y="174" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">Sound</text>
+<text x="774" y="174" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">speaker and microphone</text>
+<path d="M476 253.0 C 503 253.0, 503 225, 530 225" stroke="#2dd4bf" stroke-width="2.5" fill="none"/>
 <rect x="530" y="202" width="260" height="46" rx="10" fill="#1e293b" stroke="#334155" stroke-width="2"/>
-<text x="546" y="230.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">Bluetooth</text>
-<text x="774" y="230.0" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">ble-swarm</text>
-<path d="M476 200 C 503 200, 503 281.0, 530 281.0" stroke="#2dd4bf" stroke-width="2.5" fill="none"/>
+<text x="546" y="230" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">Hyperswarm</text>
+<text x="774" y="230" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">the internet, P2P</text>
+<path d="M476 253.0 C 503 253.0, 503 281, 530 281" stroke="#2dd4bf" stroke-width="2.5" fill="none"/>
 <rect x="530" y="258" width="260" height="46" rx="10" fill="#1e293b" stroke="#334155" stroke-width="2"/>
-<text x="546" y="286.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">Sound</text>
-<text x="774" y="286.0" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">wave-replicator</text>
-<path d="M476 200 C 503 200, 503 337.0, 530 337.0" stroke="#64748b" stroke-width="2.5" fill="none" stroke-dasharray="6 6"/>
-<rect x="530" y="314" width="260" height="46" rx="10" fill="#0f172a" stroke="#475569" stroke-width="2" stroke-dasharray="6 6"/>
-<text x="546" y="342.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#94a3b8">Nostr</text>
-<text x="774" y="342.0" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">NIP-17 DMs · next</text>
+<text x="546" y="286" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">Nostr</text>
+<text x="774" y="286" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">private, through relays</text>
+<path d="M476 253.0 C 503 253.0, 503 337, 530 337" stroke="#2dd4bf" stroke-width="2.5" fill="none"/>
+<rect x="530" y="314" width="260" height="46" rx="10" fill="#1e293b" stroke="#334155" stroke-width="2"/>
+<text x="546" y="342" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">IRC</text>
+<text x="774" y="342" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">server and bridges</text>
+<path d="M476 253.0 C 503 253.0, 503 393, 530 393" stroke="#2dd4bf" stroke-width="2.5" fill="none"/>
+<rect x="530" y="370" width="260" height="46" rx="10" fill="#1e293b" stroke="#334155" stroke-width="2"/>
+<text x="546" y="398" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">Bitchat places</text>
+<text x="774" y="398" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">public chat by area</text>
+<path d="M476 253.0 C 503 253.0, 503 449, 530 449" stroke="#2dd4bf" stroke-width="2.5" fill="none"/>
+<rect x="530" y="426" width="260" height="46" rx="10" fill="#1e293b" stroke="#334155" stroke-width="2"/>
+<text x="546" y="454" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">ntfy</text>
+<text x="774" y="454" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">topics, and private</text>
 </svg>
