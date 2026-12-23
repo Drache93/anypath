@@ -2,10 +2,10 @@ import b4a from 'b4a'
 import crypto from 'bare-crypto'
 import { renderUnicodeCompact } from 'uqr'
 import { keys, shortKey } from 'anypath/keys'
-import { cleanName, invite, parseHello } from 'anypath/ways'
+import { MOST_RELAYS, cleanName, invite, parseHello } from 'anypath/ways'
 import Machine from './machine.ts'
 import Problem from './problem.ts'
-import type { Config, Person } from './home.ts'
+import type { Config, NtfyConfig, Person } from './home.ts'
 import type Home from './home.ts'
 import type { Net } from './types.ts'
 
@@ -16,29 +16,41 @@ export interface Terminal {
   question(text: string, opts?: { fresh?: boolean }): Promise<string>
 }
 
-// Set this machine up: its ntfy server, asked for as none is assumed, and an
-// inbox there nobody could guess. Asked again, with the last answers to keep,
+// Set this machine up: where its messages go, asked for as nothing is assumed.
+// On an ntfy server it gets an inbox nobody could guess. Asked again, with the last answers to keep,
 // until someone is linked: they may have been wrong.
 export async function setUp(home: Home, terminal: Terminal, name: string): Promise<Config> {
   const saved = home.config()
   if (saved !== null && saved.people.length > 0) return saved
 
-  terminal.print('Which ntfy server should this machine use? The best is one of your own.')
-  const kept = saved === null ? '' : ' [' + saved.server + ']'
-  const typed = (await terminal.question('Server address' + kept + ': ')).trim()
-  const server = typed === '' && saved !== null ? saved.server : readServer(typed)
-  const same = saved !== null && server === saved.server
+  terminal.print(
+    'Where should messages go through? Best is one of your own:\n' +
+      '  a Nostr relay your phone uses too, like wss://relay.example.org (or several, with spaces)\n' +
+      '  an ntfy server, like https://ntfy.example.org'
+  )
+  const last = saved === null ? '' : 'relays' in saved ? saved.relays.join(' ') : saved.server
+  const kept = last === '' ? '' : ' [' + last + ']'
+  const typed = (await terminal.question('Address' + kept + ': ')).trim() || last
+  if (/^wss?:/i.test(typed)) {
+    const config: Config = { name: cleanName(name), relays: readRelays(typed), people: [] }
+    home.save(config)
+    return config
+  }
+
+  const server = readServer(typed)
+  const before = saved !== null && !('relays' in saved) ? saved : null
+  const same = before !== null && server === before.server
   terminal.print('If reading from it needs an access token, paste one. If not, press Enter.')
-  const had = same && saved.token !== null
+  const had = same && before.token !== null
   const pasted = (await terminal.question('Access token' + (had ? ' [saved]' : '') + ': ')).trim()
-  const token = pasted !== '' ? pasted : had ? saved.token : null
+  const token = pasted !== '' ? pasted : had ? before.token : null
   const config: Config = {
     name: cleanName(name),
     server,
     token,
     // `up`, as push apps' topics start: a server set up to let anyone write
     // to those lets people write here too.
-    inbox: same ? saved.inbox : server + '/up' + b4a.toString(crypto.randomBytes(16), 'hex'),
+    inbox: same ? before.inbox : server + '/up' + b4a.toString(crypto.randomBytes(16), 'hex'),
     people: []
   }
   home.save(config)
@@ -55,19 +67,19 @@ export async function link(
   opts: { now?: () => number } = {}
 ): Promise<Person> {
   const config = home.config()!
-  const machine = new Machine(home, net, { follow: true, now: opts.now })
+  const machine = new Machine(home, net, { follow: true, linking: true, now: opts.now })
   try {
     // Heard from the start, so none is lost while one is being asked about.
     const hellos: Person[] = []
     let wake = () => {}
     machine.on('message', (msg: any) => {
       const hello = msg.data === undefined ? null : parseHello(msg.data)
-      if (hello === null) return
+      if (hello === null || !home.reaches(hello.way)) return
       hellos.push({ key: msg.from, ...hello, at: Math.min(msg.at, machine.now()) })
       wake()
     })
     await machine.open()
-    await checkWritable(net, config)
+    if (!('relays' in config)) await checkWritable(net, config)
     show(home, terminal)
     terminal.print('Waiting for your phone…')
 
@@ -103,9 +115,11 @@ export async function link(
 
 // This machine's address, to scan or paste.
 export function show(home: Home, terminal: Terminal): void {
-  const { name, inbox } = home.config()!
+  const config = home.config()!
+  const { name } = config
   const { key } = keys(home.secret())
-  const address = invite({ key, inbox, name })
+  const where = 'relays' in config ? { relays: config.relays } : { inbox: config.inbox }
+  const address = invite({ key, name, ...where })
   terminal.print(renderUnicodeCompact(address))
   terminal.print(address)
   terminal.print(
@@ -115,7 +129,7 @@ export function show(home: Home, terminal: Terminal): void {
 
 // People can only answer if the server lets anyone post here, so try it as
 // anyone would.
-async function checkWritable(net: Net, { server, inbox }: Config): Promise<void> {
+async function checkWritable(net: Net, { server, inbox }: NtfyConfig): Promise<void> {
   const { status } = await net.publish(inbox, 'test').catch(() => ({ status: 0 }))
   if (status === 401 || status === 403) {
     throw new Problem(
@@ -140,6 +154,30 @@ export function readServer(text: string): string {
     throw new Problem('A server address looks like https://ntfy.example.org')
   }
   return url.protocol + '//' + url.host
+}
+
+// Relays, as typed: each written one way, to compare.
+export function readRelays(text: string): string[] {
+  const relays = text
+    .split(/[\s,]+/)
+    .filter((typed) => typed !== '')
+    .map(readRelay)
+  const each = [...new Set(relays)]
+  if (each.length > MOST_RELAYS) throw new Problem('Up to ' + MOST_RELAYS + ' relays, please.')
+  return each
+}
+
+function readRelay(typed: string): string {
+  let url
+  try {
+    url = new URL(typed)
+  } catch {
+    url = null
+  }
+  if (url === null || url.protocol !== 'wss:' || url.host === '' || url.search !== '') {
+    throw new Problem('A relay looks like wss://relay.example.org')
+  }
+  return url.protocol + '//' + url.host + url.pathname.replace(/\/$/, '')
 }
 
 // A name `--to` can tell apart from the others'.

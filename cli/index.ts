@@ -16,6 +16,7 @@ import Problem from './lib/problem.ts'
 import Prompt from './lib/prompt.ts'
 import { line, read } from './lib/reading.ts'
 import { parseWords } from './lib/words.ts'
+import type { Config } from './lib/home.ts'
 
 const DIR = '--home [folder]'
 const DIR_HELP = "where this machine's key and settings are kept"
@@ -34,7 +35,7 @@ const main = command(
         const home = open(flags)
         const terminal = new Prompt()
         const config = await setUp(home, terminal, flags.name ?? os.hostname())
-        await link(home, new Internet(config.server, config.token), terminal)
+        await link(home, internet(config), terminal)
       })
   ),
   command(
@@ -119,10 +120,9 @@ const main = command(
         choose(home, home.config()?.people[0]?.name)
         const timeout = flags.timeout === undefined ? undefined : milliseconds(flags.timeout)
         if (timeout !== undefined && !flags.wait) throw new Problem('--timeout goes with --wait.')
-        const { server, token } = home.config()!
         const some = await read(
           home,
-          new Internet(server, token),
+          internet(home.config()!),
           (messages) => {
             const lines = messages.map((m) => {
               const { from, text } = m
@@ -131,7 +131,7 @@ const main = command(
             })
             out(lines.join(''))
           },
-          { wait: flags.wait, timeout }
+          { wait: flags.wait, timeout, log: (text) => console.error(text) }
         )
         if (!some && flags.wait) Bare.exit(1)
       })
@@ -163,7 +163,7 @@ const main = command(
         new Listener(me, words).on('log', log)
         await new Promise<void>((resolve) => {
           me.on('update', () => {
-            if (me.carrier.live()) resolve()
+            if (me.live) resolve()
           })
         })
         log('listening for ' + words.map((w) => w.word).join(', '))
@@ -218,8 +218,11 @@ function open(flags: any): Home {
 }
 
 function machine(home: Home, follow: boolean, state?: any): Machine {
-  const { server, token } = home.config()!
-  return new Machine(home, new Internet(server, token), { follow, state })
+  return new Machine(home, internet(home.config()!), { follow, state })
+}
+
+function internet(config: Config): Internet {
+  return 'relays' in config ? new Internet(null, null) : new Internet(config.server, config.token)
 }
 
 // Run a command to its end and stop, open connections and all. What the

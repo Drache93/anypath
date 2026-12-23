@@ -7,7 +7,7 @@ import { MAX_PLAINTEXT, send as push } from './push.ts'
 import { open, seal, unwrap, wrap } from './seal.ts'
 import type { Ntfy, NtfyState } from './ntfy.ts'
 import type { Post } from './push.ts'
-import type { Way } from './ways.ts'
+import type { NtfyWay } from './ways.ts'
 import type { Caps, CarrierState, Incoming, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
 
 const CAPS: Caps = {
@@ -51,7 +51,7 @@ export interface PrivateNtfyOptions {
   // messages only come in through `take`.
   inbox?: string
   // How to reach someone, by their key, or null for a stranger.
-  way?: (key: string) => Way | null
+  way?: (key: string) => NtfyWay | null
   // Messages a minute let in from strangers, all together.
   strangerLimit?: number
   state?: PrivateNtfyState
@@ -79,7 +79,7 @@ export default class PrivateNtfyCarrier extends EventEmitter {
   now: () => number
   ntfy: Ntfy
   post: Post
-  way: (key: string) => Way | null
+  way: (key: string) => NtfyWay | null
   strangerLimit: number
   publicKey: string
 
@@ -224,7 +224,7 @@ export default class PrivateNtfyCarrier extends EventEmitter {
   }
 
   // The message as it's sent, or null if it doesn't fit.
-  _sealed(key: string, way: Way, out: Outgoing): string | null {
+  _sealed(key: string, way: NtfyWay, out: Outgoing): string | null {
     const text = out.action === undefined ? out.text : '/me ' + out.action
     const said = out.data === undefined ? text : out.data.type + out.data.body
     if (b4a.byteLength(said) > this.caps.text) return null
@@ -235,7 +235,7 @@ export default class PrivateNtfyCarrier extends EventEmitter {
   }
 
   // Null once the server has it, else why not.
-  async _deliver(way: Way, body: string): Promise<string | null> {
+  async _deliver(way: NtfyWay, body: string): Promise<string | null> {
     if ('topic' in way) {
       const { status } = await this.ntfy.publish(way.topic, body)
       return status >= 200 && status < 300 ? null : 'NTFY_' + status

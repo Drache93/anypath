@@ -177,7 +177,7 @@ test('after a drop it connects again by itself', async (t) => {
     if (socket.topics.includes('upmachine')) socket.destroy()
   }
   await settle()
-  t.absent(machine.carrier.live())
+  t.absent(machine.live)
   all.phone.say('status')
   await until(() => all.phone.got.length > 0)
   t.alike(all.phone.got, ['fine'])

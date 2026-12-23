@@ -5,8 +5,11 @@ import path from 'bare-path'
 import { keys } from 'anypath/keys'
 import PrivateNtfyCarrier from 'anypath/ntfy/private'
 import { hello } from 'anypath/ways'
+import NostrCarrier from 'anypath/nostr'
 import FakeNtfy from '../../test/ntfy/fake-server.ts'
+import FakeRelay from '../../test/nostr/fake-relay.ts'
 import Home from '../lib/home.ts'
+import type { NtfyConfig } from '../lib/home.ts'
 import type { Net } from '../lib/types.ts'
 import type { Terminal } from '../lib/link.ts'
 
@@ -40,6 +43,98 @@ export class FakeNet extends EventEmitter implements Net {
   post(url: string, init: any): Promise<any> {
     return Promise.reject(new Error('no push here'))
   }
+
+  relay(url: string): any {
+    throw new Error('no relays here')
+  }
+
+  skew(): Promise<number | null> {
+    return Promise.resolve(null)
+  }
+}
+
+export const RELAY = 'wss://relay.example.org'
+
+// Relays by address; one not there never answers and hangs up.
+export class FakeRelays extends FakeNet {
+  relays: Map<string, FakeRelay>
+  ahead: number | null
+
+  constructor(...urls: string[]) {
+    super(new FakeNtfy(SERVER))
+    this.relays = new Map(urls.map((url) => [url, new FakeRelay(url)]))
+    this.ahead = null
+  }
+
+  relay(url: string): any {
+    const relay = this.relays.get(url)
+    if (relay !== undefined) return relay.connect()
+    const socket: any = new EventEmitter()
+    socket.write = () => true
+    socket.end = () => {}
+    queueMicrotask(() => {
+      this.emit('problem', 'nobody there')
+      socket.emit('close')
+    })
+    return socket
+  }
+
+  skew() {
+    return Promise.resolve(this.ahead)
+  }
+}
+
+// Someone's phone on Nostr relays.
+export class NostrPhone {
+  key: string
+  got: string[]
+  carrier: NostrCarrier
+  now: () => number
+
+  _machine: string
+
+  constructor(net: FakeRelays, machine: string, now: () => number) {
+    const { secret, key } = keys()
+    this.key = key
+    this.got = []
+    this.now = now
+    this.carrier = new NostrCarrier(secret, { now, known: () => true })
+    this.carrier.on('message', (msg: any) => this.got.push(msg.text))
+    for (const [url, relay] of net.relays) this.carrier.attach(url, relay.connect())
+    this._machine = machine
+  }
+
+  // `ago`: written that long before now (ms).
+  say(text: string, { data, ago = 0 }: { data?: any; ago?: number } = {}) {
+    const peer = { channel: false, addresses: { nostr: [this._machine] } }
+    this.carrier.send(peer, { text, data, written: this.now() - ago })
+  }
+
+  hello(name = 'phone', relays = [RELAY]) {
+    this.say('', { data: hello({ name, way: { relays } }) })
+  }
+}
+
+// A machine set up on Nostr relays, linked with a phone unless `alone`. Wraps
+// are dated by the real clock, so `now` starts there.
+export async function setupNostr(t: any, opts: { alone?: boolean; relays?: string[] } = {}) {
+  const dir = path.join(os.tmpdir(), 'anypath-test-' + Math.random().toString(36).slice(2))
+  t.teardown(() => fs.rmSync(dir, { recursive: true }))
+  const net = new FakeRelays(RELAY)
+  const home = new Home(path.join(dir, 'home'))
+  const relays = opts.relays ?? [RELAY]
+  home.save({ name: 'server', relays, people: [] })
+  const { key } = keys(home.secret())
+  const clock = { ahead: 0 }
+  const now = () => Date.now() + clock.ahead
+  const phone = new NostrPhone(net, key, now)
+  if (!opts.alone) home.keep({ key: phone.key, name: 'phone', way: { relays }, at: 0 })
+  await settle()
+  return { dir, home, phone, key, net, now, clock, relay: net.relays.get(RELAY)! }
+}
+
+export function ntfy(home: Home): NtfyConfig {
+  return home.config() as NtfyConfig
 }
 
 // Someone's phone, with an inbox topic of its own.

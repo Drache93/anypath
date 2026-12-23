@@ -36,6 +36,8 @@ export default class Listener extends EventEmitter {
   // Settles once everything so far is done.
   idle: Promise<void>
 
+  // Since it last connected.
+  _saved: boolean
   _told: Map<string, number>
 
   constructor(machine: Machine, words: Word[]) {
@@ -45,20 +47,23 @@ export default class Listener extends EventEmitter {
     this.words = words
     this.idle = Promise.resolve()
 
+    this._saved = false
     this._told = new Map()
 
     machine.on('message', (msg: any) => this._onmessage(msg))
     // From the first time it's connected, what comes while it's stopped is
     // read on the next start.
     machine.on('update', () => {
-      if (machine.carrier.live()) this._save()
+      if (machine.live && !this._saved) this._save()
+      this._saved = machine.live
     })
   }
 
   _onmessage(msg: Incoming): void {
-    this._save()
     const person = this.home.person(msg.from)
+    // Not worth a write to disk, which anyone could cause then.
     if (person === null) return
+    this._save()
     if (msg.data !== undefined) {
       if (this.home.moved(person, msg, this.machine.now())) {
         this.emit('log', person.name + ' has a new address')
@@ -69,7 +74,7 @@ export default class Listener extends EventEmitter {
   }
 
   _save(): void {
-    this.home.saveHeard(this.machine.carrier.toJSON())
+    this.home.saveHeard(this.machine.over.toJSON())
   }
 
   async _handle(person: Person, msg: Incoming): Promise<void> {
@@ -85,7 +90,7 @@ export default class Listener extends EventEmitter {
       const known = [...choices, ...this.words.map((w) => w.word)]
       return this._tell(person, 'I only know: ' + known.join(', '))
     }
-    if (this.machine.clockOff()) {
+    if (await this.machine.clockOff()) {
       this.emit('log', word.word + ' not run: the clock here is wrong')
       return this._tell(
         person,

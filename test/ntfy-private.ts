@@ -7,7 +7,7 @@ import { decrypt, deviceKeys, vapidKeys } from '../lib/push.ts'
 import { seal } from '../lib/seal.ts'
 import FakeNtfy from './ntfy/fake-server.ts'
 import type { PrivateNtfyOptions } from '../lib/ntfy-private.ts'
-import type { Way } from '../lib/ways.ts'
+import type { NtfyWay } from '../lib/ways.ts'
 
 const SERVER = 'https://ntfy.example.org'
 
@@ -22,7 +22,7 @@ function person(topic: string) {
 function start(
   server: FakeNtfy,
   me: ReturnType<typeof person>,
-  ways: Record<string, Way>,
+  ways: Record<string, NtfyWay>,
   opts: PrivateNtfyOptions & { post?: any } = {}
 ) {
   const carrier = new PrivateNtfyCarrier(
