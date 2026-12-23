@@ -2,6 +2,7 @@ import '#nostr-globals'
 import * as pure from 'nostr-tools/pure'
 import * as nip44 from 'nostr-tools/nip44'
 import * as nip59 from 'nostr-tools/nip59'
+import { choicesOf } from './choices.ts'
 import type { Event } from 'nostr-tools/pure'
 import type { Data } from './types.ts'
 
@@ -10,6 +11,8 @@ const SEAL = 13
 const WRAP = 1059
 // Application data inside a seal (NIP-78), for `Outgoing.data`.
 export const DATA = 30078
+// The answers a question takes, as a tag of ours: chat clients pass it over.
+const CHOICES = 'choices'
 
 // What was sealed, once opened: who signed it, when they say they wrote it
 // (seconds), and its id, the same however often and whichever way it comes.
@@ -19,22 +22,67 @@ export interface Note {
   at: number
   text: string
   data?: Data
+  answering?: string
+  choices?: string[]
+}
+
+// What's said in a message: see `Outgoing` in lib/types.ts.
+export interface Said {
+  text: string
+  data?: Data
+  answering?: string
+  choices?: string[]
 }
 
 // A message only `to` can read, signed by `secret` (a NIP-59 seal around a
 // NIP-17 message). It shows who sent it to anyone who sees it, so it travels
 // inside something else: a wrap, or Web Push. `at` in seconds.
-export function seal(
-  secret: Uint8Array,
-  to: string,
-  out: { text: string; data?: Data },
-  at: number
-): Event {
+export function seal(secret: Uint8Array, to: string, out: Said, at: number): Event {
+  return nip59.createSeal(compose(secret, to, out, at), secret, to)
+}
+
+// The message before it's sealed (NIP-17's rumor). Its id is the one its
+// reader gets, whichever way it reaches them. `at` is now if not given.
+export function compose(secret: Uint8Array, to: string, out: Said, at?: number) {
+  const dated = at === undefined ? {} : { created_at: at }
   const event =
     out.data === undefined
-      ? { kind: CHAT, content: out.text, tags: [['p', to]], created_at: at }
-      : { kind: DATA, content: out.data.body, tags: [['d', out.data.type]], created_at: at }
-  return nip59.createSeal(nip59.createRumor(event, secret), secret, to)
+      ? { kind: CHAT, content: out.text, tags: tagsOf(to, out), ...dated }
+      : { kind: DATA, content: out.data.body, tags: [['d', out.data.type]], ...dated }
+  return nip59.createRumor(event, secret)
+}
+
+// What goes beside a message's text: who it's for, what it answers, as NIP-17
+// says it (only an event's id will do), and the answers it takes.
+function tagsOf(to: string, { answering, choices }: Said): string[][] {
+  const tags = [['p', to]]
+  if (isId(answering)) tags.push(['e', answering])
+  if (choicesOf(choices) !== null) tags.push([CHOICES, ...choices!])
+  return tags
+}
+
+// The same read back. Tags may be anything.
+export function besideOf(tags: unknown): { answering?: string; choices?: string[] } {
+  if (!Array.isArray(tags)) return {}
+  const answering = answeringOf(tags)
+  const tag = tags.find((t) => Array.isArray(t) && t[0] === CHOICES)
+  const choices = tag === undefined ? null : choicesOf(tag.slice(1))
+  return {
+    ...(answering === null ? {} : { answering }),
+    ...(choices === null ? {} : { choices })
+  }
+}
+
+// The message it says it answers. Some clients name the whole thread too: the
+// one marked as answered, else the last.
+function answeringOf(tags: unknown[]): string | null {
+  const named = tags.filter((t): t is any[] => Array.isArray(t) && t[0] === 'e' && isId(t[1]))
+  const tag = named.find((t) => t[3] === 'reply') ?? named.at(-1)
+  return tag === undefined ? null : tag[1]
+}
+
+function isId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
 }
 
 // A sealed message in a wrap signed by a key used once, so it can be posted
@@ -70,7 +118,7 @@ export function open(secret: Uint8Array, sealed: unknown): Note | null {
     return null
   }
   const note = { id, from: sealed.pubkey, at: rumor.created_at }
-  if (rumor.kind === CHAT) return { ...note, text: rumor.content }
+  if (rumor.kind === CHAT) return { ...note, text: rumor.content, ...besideOf(rumor.tags) }
   const type = rumor.kind === DATA ? typeOf(rumor.tags) : null
   return type === null ? null : { ...note, text: '', data: { type, body: rumor.content } }
 }

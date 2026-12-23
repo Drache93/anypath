@@ -1,3 +1,4 @@
+import { withChoices } from 'anypath/choices'
 import { APART } from './machine.ts'
 import Problem from './problem.ts'
 import { matches, tidy } from './words.ts'
@@ -50,16 +51,19 @@ export async function ask(
     lock.write({ to: person.key, choices, answers })
 
     const answer = new Answer(machine, person, choices, answers)
-    const question = choices.length === 0 ? text : text + '\n\nAnswer: ' + choices.join(' / ')
-    const failed = await machine.send(person, question)
+    // The choices go beside the text too, for a phone to show as buttons.
+    const question = choices.length === 0 ? { text } : { text: withChoices(text, choices), choices }
+    const { id, failed } = await machine.say(person, question)
     if (failed !== null) {
       answer.stop()
       throw new Problem('Not sent: ' + failed)
     }
 
-    const got = await answer.wait(opts.timeout)
+    const got = await answer.wait(id!, opts.timeout)
     if (got === null) {
-      await machine.send(person, 'Too late to answer now: ' + text.slice(0, 200))
+      // Naming the question, so a phone can take its buttons away.
+      const late = 'Too late to answer now: ' + text.slice(0, 200)
+      await machine.say(person, { text: late, answering: id! })
       return null
     }
     lock.write({ to: person.key, choices, answers: [...answers, got.id] })
@@ -108,6 +112,9 @@ class Answer {
   choices: string[]
   // Ids of answers to earlier questions, which a server might send again.
   used: string[]
+  // The question's id, and those of what's said about it since: an answer that
+  // names any other message is to that one.
+  ids: Set<string>
 
   // When the question had gone out (ms): null until then.
   _asked: number | null
@@ -120,6 +127,7 @@ class Answer {
     this.person = person
     this.choices = choices
     this.used = used
+    this.ids = new Set()
 
     this._asked = null
     this._early = []
@@ -130,7 +138,8 @@ class Answer {
   }
 
   // Once the question has gone out: the answer, or null after `timeout` ms.
-  async wait(timeout: number): Promise<Given | null> {
+  async wait(id: string, timeout: number): Promise<Given | null> {
+    this.ids.add(id)
     // Whole seconds, as messages are dated.
     this._asked = Math.floor(this.machine.now() / 1000) * 1000
     let timer
@@ -155,23 +164,29 @@ class Answer {
       this._early.push(msg)
       return
     }
+    // Naming the question, it was written after it, whatever the clocks say.
+    const named = msg.answering === undefined ? null : this.ids.has(msg.answering)
     const text = this.choices.length === 0 ? msg.text.trim() : pick(this.choices, msg.text)
     if (text === '' || text === null) {
       // `listen` says what it knows, if it's running.
       if (this.machine.home.lock('listen').held()) return
       this._say('Please answer one of: ' + this.choices.join(' / '))
-    } else if (msg.at <= this._asked) {
+    } else if (named === false) {
+      // A button left from an earlier question, say.
+      this._say('That answers another message, not what I asked last.')
+    } else if (named === null && msg.at <= this._asked) {
       // Before they could have read it, so about something else.
       this._say('That is dated before my question. Please answer again, or check your clock.')
-    } else if (msg.at > this.machine.now() + APART) {
+    } else if (named === null && msg.at > this.machine.now() + APART) {
       this._say("I can't take that: my clock and yours are too far apart.")
     } else {
       this._give({ id: msg.id, text })
     }
   }
 
-  _say(text: string): void {
-    this.machine.send(this.person, text)
+  async _say(text: string): Promise<void> {
+    const { id } = await this.machine.say(this.person, { text })
+    if (id !== null) this.ids.add(id)
   }
 }
 

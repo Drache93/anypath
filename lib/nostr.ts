@@ -5,7 +5,7 @@ import * as pure from 'nostr-tools/pure'
 import * as nip17 from 'nostr-tools/nip17'
 import * as nip42 from 'nostr-tools/nip42'
 import * as nip59 from 'nostr-tools/nip59'
-import { DATA, typeOf } from './seal.ts'
+import { DATA, besideOf, compose, typeOf } from './seal.ts'
 import type { Event } from 'nostr-tools/pure'
 import type { Caps, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
 
@@ -355,27 +355,11 @@ export default class NostrCarrier extends EventEmitter {
   // A message as NIP-17 makes one, by hand so its rumor's id is known: the
   // same id the recipient gets, whichever way it reaches them.
   _rumor(to: string, out: Outgoing) {
-    const data = out.data ?? null
-    return nip59.createRumor(
-      data === null
-        ? {
-            kind: 14,
-            content: said(out),
-            // What it answers, as NIP-17 says it: only an event's id will do.
-            tags: isId(out.answering)
-              ? [
-                  ['p', to],
-                  ['e', out.answering]
-                ]
-              : [['p', to]],
-            ...dated(out.written)
-          }
-        : { kind: DATA, content: data.body, tags: [['d', data.type]], ...dated(out.written) },
-      this._secret
-    )
+    const at = out.written === undefined ? undefined : Math.floor(out.written / 1000)
+    return compose(this._secret, to, { ...out, text: said(out) }, at)
   }
 
-  _wrap(rumor: ReturnType<typeof nip59.createRumor>, to: string): Event {
+  _wrap(rumor: ReturnType<typeof compose>, to: string): Event {
     return nip59.createWrap(nip59.createSeal(rumor, this._secret, to), to)
   }
 
@@ -649,12 +633,7 @@ export default class NostrCarrier extends EventEmitter {
       const data = { type, body: rumor.content }
       this.emit('message', { ...came, text: '', data })
     } else {
-      const answering = answeringOf(rumor.tags)
-      this.emit('message', {
-        ...came,
-        text: rumor.content,
-        ...(answering === null ? {} : { answering })
-      })
+      this.emit('message', { ...came, text: rumor.content, ...besideOf(rumor.tags) })
     }
     this.emit('update')
   }
@@ -703,19 +682,6 @@ function isWrap(event: any, to: string): event is Event {
   )
 }
 
-function isId(value: unknown): value is string {
-  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
-}
-
-// The message a rumor says it answers. Its tags may be anything. Some clients
-// name the whole thread too: the one marked as answered, else the last.
-function answeringOf(tags: unknown): string | null {
-  if (!Array.isArray(tags)) return null
-  const named = tags.filter((t) => Array.isArray(t) && t[0] === 'e' && isId(t[1]))
-  const tag = named.find((t) => t[3] === 'reply') ?? named.at(-1)
-  return tag === undefined ? null : tag[1]
-}
-
 function firstPage(id: string): Page {
   return { id, before: 0, until: Infinity, count: 0, oldest: Infinity }
 }
@@ -723,11 +689,6 @@ function firstPage(id: string): Page {
 // The words it goes out as: an action the way chat clients write one.
 function said(out: Outgoing): string {
   return out.action === undefined ? out.text : '/me ' + out.action
-}
-
-// A rumor's date, in seconds, where it isn't now.
-function dated(written: number | undefined): { created_at?: number } {
-  return written === undefined ? {} : { created_at: Math.floor(written / 1000) }
 }
 
 function fail(sent: Sent, reason: string): Sent {

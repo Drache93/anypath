@@ -2,6 +2,7 @@ import EventEmitter from 'bare-events'
 import OverNostr from './over-nostr.ts'
 import OverNtfy from './over-ntfy.ts'
 import Problem from './problem.ts'
+import type { Outgoing, Sent } from 'anypath'
 import type { InboxState } from './home.ts'
 import type Home from './home.ts'
 import type { Person } from './home.ts'
@@ -78,14 +79,22 @@ export default class Machine extends EventEmitter {
 
   // Null once the server has it, else why not, in words.
   async send(person: Person, text: string): Promise<string | null> {
+    return (await this.say(person, { text })).failed
+  }
+
+  // The same, with what goes beside the text, and the id they get it by.
+  async say(
+    person: Person,
+    out: Pick<Outgoing, 'text' | 'answering' | 'choices'>
+  ): Promise<{ id: string | null; failed: string | null }> {
     try {
       await this._until(() => this.over.sends, "couldn't connect to ", 20_000)
     } catch (err: any) {
-      return err.message
+      return { id: null, failed: err.message }
     }
     const { carrier } = this.over
     const peer = { channel: false, addresses: { [carrier.name]: [person.key] } }
-    const sent = carrier.send(peer, { text, written: this.now() })
+    const sent = carrier.send(peer, { ...out, written: this.now() })
     if (sent.state === 'sending') {
       await new Promise<void>((resolve) => {
         const done = () => {
@@ -100,6 +109,10 @@ export default class Machine extends EventEmitter {
         carrier.on('sent', onsent)
       })
     }
+    return { id: sent.ref ?? null, failed: this._why(sent) }
+  }
+
+  _why(sent: Sent): string | null {
     if (sent.state === 'sending') return 'no answer from ' + this.over.where
     if (sent.state !== 'failed') return null
     return sent.reason === 'TOO_LONG'

@@ -164,3 +164,34 @@ test('ask: with the clock here wrong, it does not ask', async (t) => {
   t.is(phone.got.length, 0)
   machine.close()
 })
+
+test('ask: the choices go beside the text, and a tap on one names the question', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  const asking = ask(machine, person, 'Restart?', { choices: ['yes', 'no'], timeout: 5000 })
+  await until(() => phone.got.length > 0)
+  t.alike(phone.messages[0].choices, ['yes', 'no'])
+  // Tapped at once, and by a phone whose clock is behind: it names the
+  // question, so it can't be from before it.
+  server.time -= 600
+  phone.say('yes', undefined, phone.messages[0].id)
+  server.time += 600
+  t.is(await asking, 'yes')
+})
+
+test('ask: a tap on an earlier question does not answer this one', async (t) => {
+  const { server, phone, machine, person } = await start(t)
+  t.is(await ask(machine, person, 'Restart?', { choices: ['yes'], timeout: 50 }), null)
+  await until(() => phone.got.length > 1)
+  t.is(phone.messages[1].answering, phone.messages[0].id, 'too late, and for which')
+
+  const asking = ask(machine, person, 'Wipe it?', { choices: ['yes'], timeout: 5000 })
+  await until(() => phone.got.length > 2)
+  server.time += 5
+  phone.say('yes', undefined, phone.messages[0].id)
+  await until(() => phone.got.length > 3)
+  t.ok(/another message/.test(phone.got[3]))
+  // A reply to what it said of it is to this question.
+  await settle()
+  phone.say('yes', undefined, phone.messages[3].id)
+  t.is(await asking, 'yes')
+})

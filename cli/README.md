@@ -48,7 +48,7 @@ Exits with 0 once the server or a relay has the message, 2 with the reason if no
 
 ### `anypath ask <text>`
 
-Prints the answer and exits with 0, or with 1 if none came in `--timeout` seconds (600). Give the answers you accept with `-c`, once for each; without any, whatever they write is the answer.
+Prints the answer and exits with 0, or with 1 if none came in `--timeout` seconds (600). Give the answers you accept with `-c`, once for each; without any, whatever they write is the answer. An app that knows how shows them as buttons, up to 8 of them if each is at most 40 characters; the message lists them too, so any other app works by typing one.
 
 ```sh
 if [ "$(anypath ask 'Install the updates?' -c yes -c no)" = yes ]; then
@@ -56,7 +56,7 @@ if [ "$(anypath ask 'Install the updates?' -c yes -c no)" = yes ]; then
 fi
 ```
 
-One question waits at a time on a machine; the next takes its turn, and its time starts once it's asked. Only a message written after the question can answer it, going by the clocks on both ends. A word that `listen` runs can't be a choice too.
+One question waits at a time on a machine; the next takes its turn, and its time starts once it's asked. Only a message written after the question can answer it, going by the clocks on both ends, unless it names the question itself, as a button or a reply does. A button left from an earlier question never answers a newer one. A word that `listen` runs can't be a choice too.
 
 ### `anypath read`
 
