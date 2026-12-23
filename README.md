@@ -276,6 +276,10 @@ npm run typecheck   # tsc --noEmit
 
 Every carrier is tested through fakes of the outside world (a radio, an IRC client, a swarm, the air), the way an app would call it. Each module is TypeScript with erasable syntax only, imported as is: Bare strips the types, so there's no build step. Node strips them in this repo but not from `node_modules`, so as a dependency anypath is for Bare apps.
 
+## Staying up
+
+An app that must stay up should replace [safety-catch](https://github.com/mafintosh/safety-catch) for the libraries it uses, through `overrides` in its own `package.json`. Hypercore and others call it with errors they've caught, and it throws those that look like bugs again where nothing can catch them. anypath already drops the connection instead for what it reads itself, if it's handed the connection before anything else puts a Protomux on it.
+
 ## License
 
 Apache-2.0

@@ -1,6 +1,6 @@
 import b4a from 'b4a'
 import c from 'compact-encoding'
-import Protomux from 'protomux'
+import muxer from './mux.ts'
 import type { Event } from 'nostr-tools/pure'
 import { RECORDS, isRecord, label } from './rooms.ts'
 import type Rooms from './rooms.ts'
@@ -109,7 +109,7 @@ export default class RoomLinks {
   // side isn't in is turned down, and opened again if they ask for it.
   _sync(conn: Connection): void {
     const { channels, names } = this._conns.get(conn)!
-    const mux = Protomux.from(conn)
+    const mux = muxer(conn)
     const followed = this.rooms.followed()
     for (const [id, name] of names) {
       if (followed.includes(id)) continue
@@ -152,7 +152,7 @@ export default class RoomLinks {
       sent: new Map<string, string>(),
       bad: 0
     } as unknown as Channel
-    link.channel = Protomux.from(conn).createChannel({
+    link.channel = muxer(conn).createChannel({
       ...name,
       onopen: () => link.proof.send(mine),
       ondrain: () => {
@@ -168,7 +168,7 @@ export default class RoomLinks {
     if (link.channel === null) return
     // For the rest of this connection.
     const drop = () => {
-      Protomux.from(conn).unpair(name)
+      muxer(conn).unpair(name)
       link.channel.close()
     }
     link.drop = drop
