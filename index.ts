@@ -49,7 +49,8 @@ export interface AnyPathOptions {
   identify?: (carrier: string, address: string) => string | null
   // The same message on the same network, from the same sender to the same
   // place, this close in time, is one: heard here and found in another
-  // device's history, it's emitted once. Default 2 minutes.
+  // device's history, it's emitted once. Said twice, as a line that comes
+  // again in a paste, it's emitted twice. Default 2 minutes.
   window?: number
   now?: () => number
 }
@@ -70,7 +71,9 @@ export default class AnyPath extends EventEmitter {
   now: () => number
 
   _disabled: Set<string>
-  _recent: { key: string; at: number }[]
+  // Messages lately emitted: how many alike, and how many of them each carrier
+  // has brought.
+  _recent: { key: string; at: number; emitted: number; from: Map<Carrier, number> }[]
   _prefer: string[]
   _listeners: Map<Carrier, [string, (...args: any[]) => void][]>
 
@@ -113,7 +116,7 @@ export default class AnyPath extends EventEmitter {
     const listeners: [string, (...args: any[]) => void][] = [
       ['update', () => this.emit('update')],
       ['sent', (sent) => this.emit('sent', sent)],
-      ['message', (msg) => this._message(msg as Incoming)],
+      ['message', (msg) => this._message(msg as Incoming, carrier)],
       [
         'connection',
         (conn, info) => {
@@ -199,8 +202,9 @@ export default class AnyPath extends EventEmitter {
   }
 
   // Once per message: the same one again, as when it's in another device's
-  // history too, is dropped. Only exact copies, never a guess.
-  _message(msg: Incoming): void {
+  // history too, is dropped. Only exact copies, never a guess: the same words
+  // from one carrier again were said again, unless the message has an id.
+  _message(msg: Incoming, carrier: Carrier): void {
     const at = msg.at ?? this.now()
     const key = JSON.stringify([
       msg.via,
@@ -213,8 +217,16 @@ export default class AnyPath extends EventEmitter {
       msg.data?.body ?? null
     ])
     this._recent = this._recent.filter((r) => Math.abs(this.now() - r.at) <= this.window * 2)
-    if (this._recent.some((r) => r.key === key && Math.abs(r.at - at) <= this.window)) return
-    this._recent.push({ key, at })
+    const known = this._recent.find((r) => r.key === key && Math.abs(r.at - at) <= this.window)
+    if (known === undefined) {
+      this._recent.push({ key, at, emitted: 1, from: new Map([[carrier, 1]]) })
+    } else {
+      if (msg.id !== undefined) return
+      const brought = (known.from.get(carrier) ?? 0) + 1
+      known.from.set(carrier, brought)
+      if (brought <= known.emitted) return
+      known.emitted = brought
+    }
     this.emit('message', msg)
   }
 
