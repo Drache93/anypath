@@ -332,6 +332,29 @@ test('messages from any carrier come through, with the carrier they came over', 
   b.emit('message', { via: 'b', from: 'x', text: 'hi' })
 })
 
+test('the same words said again over one carrier are another message', (t) => {
+  const { a, b } = three()
+  const paths = new AnyPath([a, b], { now: () => 1000 })
+  const got: string[] = []
+  paths.on('message', (m: any) => got.push(m.text))
+  const line = { via: 'irc', from: 'ana', to: '#mesh', text: '----' }
+
+  a.emit('message', line)
+  a.emit('message', line)
+  t.is(got.length, 2, 'as in a paste')
+
+  // Another device’s history, which has both and one missed here.
+  b.emit('message', { ...line, at: 900 })
+  b.emit('message', { ...line, at: 1000 })
+  t.is(got.length, 2, 'both here already')
+  b.emit('message', { ...line, at: 1000 })
+  t.is(got.length, 3, 'a third only it heard')
+
+  a.emit('message', { ...line, id: '1' })
+  a.emit('message', { ...line, id: '1' })
+  t.is(got.length, 4, 'one with an id is itself however often it comes')
+})
+
 test('the same words with different ids are two messages', (t) => {
   const { a, b } = three()
   const paths = new AnyPath([a, b])
