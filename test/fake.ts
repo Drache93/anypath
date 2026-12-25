@@ -238,14 +238,21 @@ export class FakeCore extends EventEmitter {
     return Promise.resolve({ length: this.blocks.length })
   }
 
-  get(index: number, opts: { wait?: boolean } = {}): Promise<Uint8Array | null> {
-    if (opts.wait === false) return Promise.resolve(this.blocks[index])
+  // One that isn't here is waited for as long as asked, as over a link.
+  async get(
+    index: number,
+    opts: { wait?: boolean; timeout?: number } = {}
+  ): Promise<Uint8Array | null> {
+    if (opts.wait === false) return this.blocks[index]
     if (this.failGets > 0) {
       this.failGets--
-      return Promise.reject(new Error('REQUEST_TIMEOUT'))
+      throw new Error('REQUEST_TIMEOUT')
     }
-    if (this.blocks[index] === null) return Promise.reject(new Error('REQUEST_TIMEOUT'))
-    return Promise.resolve(this.blocks[index])
+    if (this.blocks[index] === null) {
+      await new Promise((resolve) => setTimeout(resolve, opts.timeout))
+      if (this.blocks[index] === null) throw new Error('REQUEST_TIMEOUT')
+    }
+    return this.blocks[index]
   }
 
   clear(start: number, end: number): Promise<void> {
