@@ -590,3 +590,37 @@ test('with the records it held gone, or a room new, everything is asked for', as
   await read({ paths })
   t.absent(socket.received.some((f: any[]) => f[0] === 'REQ' && f[2].since !== undefined))
 })
+
+test('a relay that closes what it answered is not read over and over', async (t) => {
+  const c = clock(NOW)
+  const { relay } = await full(c, 180)
+  relay.most = 60
+  const rooms = new Rooms(ANA, { now: c.now, ...LARGE })
+  rooms.follow('notes', SECRET)
+  const paths = new RoomRelays(rooms, { now: c.now })
+  const socket = relay.connect()
+  const push = socket._push
+  let asked = 0
+  socket._push = function (msg: any) {
+    push.call(this, msg)
+    if (msg[0] === 'EOSE') push.call(this, ['CLOSED', msg[1], 'error: idle'])
+  }
+  const onmessage = socket._onmessage
+  socket._onmessage = function (msg: any[]) {
+    if (msg[0] === 'REQ' && msg[2].since === undefined) asked++
+    onmessage.call(this, msg)
+  }
+  paths.attach(relay.url, socket)
+  for (let i = 0; i < 5; i++) await settle()
+  const once = asked
+  for (let i = 0; i < 3; i++) {
+    c.tick(60_000)
+    paths.check()
+    await settle()
+  }
+  t.is(rooms.records('notes').length, 180)
+  t.is(asked, once, 'read in full once')
+  rooms.put('notes', 'new', b4a.from('x'))
+  await settle()
+  t.is(relay.frames('EVENT').length, 1)
+})

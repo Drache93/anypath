@@ -44,8 +44,12 @@ interface Sub {
   // the first, with no end, stays open for what's new.
   page: number
   until: number
+  // What it asks from, in seconds; null for everything.
+  since: number | null
   // The dates of what it brought so far.
   dates: number[]
+  // Answered in full before: closed since, only what's new is missing.
+  read: boolean
 }
 
 interface Relay {
@@ -182,9 +186,11 @@ export default class RoomRelays extends EventEmitter {
     this.emit('update')
   }
 
+  // Whether a relay is read, and tells us what's new.
   live(): boolean {
-    for (const relay of this._relays.values()) if (relay.on) return true
-    return false
+    return [...this._relays.values()].some(
+      (relay) => relay.on && [...relay.subs.values()].some((sub) => sub.state === 'served')
+    )
   }
 
   // How many relays are known to hold this event.
@@ -209,7 +215,7 @@ export default class RoomRelays extends EventEmitter {
         for (const [id, sub] of [...relay.subs]) {
           if (sub.state === 'closed') {
             relay.subs.delete(id)
-            this._request(relay, sub.key, sub.page, sub.until)
+            this._request(relay, sub.key, sub.read ? { since: now - DAY, read: true } : sub)
           } else if (sub.state === 'asked' && now - sub.at >= ANSWER) {
             // It never answered: the other rooms don't wait for it.
             relay.socket.write(JSON.stringify(['CLOSE', id]))
@@ -259,16 +265,20 @@ export default class RoomRelays extends EventEmitter {
       known.has.clear()
       known.refused.clear()
     }
-    for (const key of this.rooms.keys().keys()) this._request(relay, key)
+    for (const key of this.rooms.keys().keys()) this._request(relay, key, { since: relay.since })
   }
 
-  _request(relay: Relay, key: string, page = 0, until = Infinity): void {
+  _request(
+    relay: Relay,
+    key: string,
+    { since, page = 0, until = Infinity, read = false }: Partial<Sub> & Pick<Sub, 'since'>
+  ): void {
     const id = 'rooms-' + ++this._subs
     const filter: Record<string, unknown> = { kinds: [KIND], authors: [key] }
-    if (relay.since !== null) filter.since = relay.since
+    if (since !== null) filter.since = since
     if (until !== Infinity) filter.until = until
     const at = this._seconds()
-    relay.subs.set(id, { key, state: 'asked', at, page, until, dates: [] })
+    relay.subs.set(id, { key, state: 'asked', at, page, until, since, dates: [], read })
     relay.socket.write(JSON.stringify(['REQ', id, filter]))
   }
 
@@ -370,8 +380,11 @@ export default class RoomRelays extends EventEmitter {
     }
     const until = this._older(sub)
     sub.dates = []
-    if (until !== null) this._request(relay, sub.key, sub.page + 1, until)
+    if (until !== null) {
+      this._request(relay, sub.key, { since: sub.since, page: sub.page + 1, until })
+    }
     sub.state = 'served'
+    sub.read = true
     this._settle(relay)
   }
 
@@ -401,9 +414,8 @@ export default class RoomRelays extends EventEmitter {
 
   _settle(relay: Relay): void {
     const subs = [...relay.subs.values()]
-    const states = subs.map((sub) => sub.state)
-    const on = !states.includes('asked') && states.includes('served')
-    if (on && !states.includes('closed') && relay.since === null) {
+    const on = subs.every((sub) => sub.state !== 'asked') && subs.some((sub) => sub.read)
+    if (on && subs.every((sub) => sub.read) && relay.since === null) {
       this._known.get(relay.url)!.full = this._seconds()
       relay.since = this._seconds() - DAY
     }
