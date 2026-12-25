@@ -201,9 +201,11 @@ export function settle(): Promise<void> {
 // (`failGets`) or roll a log back (`truncate`).
 export class FakeCore extends EventEmitter {
   key: Uint8Array
-  blocks: Uint8Array[]
+  // Null where cleared.
+  blocks: (Uint8Array | null)[]
   failGets: number
   purged: boolean
+  peers: { remoteContiguousLength: number; remoteBitfield: { get(i: number): boolean } }[]
 
   constructor(key: Uint8Array) {
     super()
@@ -211,6 +213,7 @@ export class FakeCore extends EventEmitter {
     this.blocks = []
     this.failGets = 0
     this.purged = false
+    this.peers = []
   }
 
   get length(): number {
@@ -218,7 +221,7 @@ export class FakeCore extends EventEmitter {
   }
 
   get byteLength(): number {
-    return this.blocks.reduce((n, b) => n + b.byteLength, 0)
+    return this.blocks.reduce((n, b) => n + (b?.byteLength ?? 0), 0)
   }
 
   get contiguousLength(): number {
@@ -235,19 +238,36 @@ export class FakeCore extends EventEmitter {
     return Promise.resolve({ length: this.blocks.length })
   }
 
-  get(index: number): Promise<Uint8Array> {
+  // One that isn't here is waited for as long as asked, as over a link.
+  async get(
+    index: number,
+    opts: { wait?: boolean; timeout?: number } = {}
+  ): Promise<Uint8Array | null> {
+    if (opts.wait === false) return this.blocks[index]
     if (this.failGets > 0) {
       this.failGets--
-      return Promise.reject(new Error('REQUEST_TIMEOUT'))
+      throw new Error('REQUEST_TIMEOUT')
     }
-    return Promise.resolve(this.blocks[index])
+    if (this.blocks[index] === null) {
+      await new Promise((resolve) => setTimeout(resolve, opts.timeout))
+      if (this.blocks[index] === null) throw new Error('REQUEST_TIMEOUT')
+    }
+    return this.blocks[index]
+  }
+
+  clear(start: number, end: number): Promise<void> {
+    this.blocks.fill(null, start, end)
+    return Promise.resolve()
   }
 
   truncate(length: number): void {
     this.blocks.length = length
   }
 
-  download(): void {}
+  download(): { destroy(): void } {
+    return { destroy() {} }
+  }
+
   replicate(): void {}
 
   purge(): Promise<void> {

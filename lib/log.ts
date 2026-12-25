@@ -16,13 +16,22 @@ export interface Core extends EventEmitter {
   readonly length: number
   readonly byteLength: number
   readonly contiguousLength: number
+  // Whoever replicates it now, and which blocks each has.
+  readonly peers: Holder[]
   ready(): Promise<void>
   append(block: Uint8Array): Promise<{ length: number }>
-  get(index: number, opts?: { timeout?: number }): Promise<Uint8Array>
-  download(range?: { start: number; end: number }): unknown
+  // With `wait` false, null when the block isn't here.
+  get(index: number, opts?: { timeout?: number; wait?: boolean }): Promise<Uint8Array | null>
+  download(range?: { start: number; end: number }): { destroy(): void }
+  clear(start: number, end: number): Promise<unknown>
   replicate(stream: unknown): unknown
   purge(): Promise<void>
   close(): Promise<void>
+}
+
+export interface Holder {
+  readonly remoteContiguousLength: number
+  readonly remoteBitfield: { get(index: number): boolean }
 }
 
 // A log, as the others need it to follow: its key and the key its blocks
@@ -89,6 +98,10 @@ interface Entry {
   body: string
   // The message it answers, after those.
   answering: string
+  // The first entry its writer still keeps: every entry says it once some
+  // were cleared, after the rest, so whoever missed those knows from the
+  // newest that they won't come.
+  from: number
 }
 
 interface Read {
@@ -109,6 +122,10 @@ interface Reader {
   links: Map<number, string | null>
   // Blocks before this came last run: how isn't known, nor waited for.
   held: number
+  // What's asked of the others, from where it's read to.
+  download: { destroy(): void } | null
+  // Before this, all was cleared here this run.
+  trimmed: number
 }
 
 interface Conversation {
@@ -125,6 +142,9 @@ interface Conversation {
   timer: ReturnType<typeof setTimeout> | null
   // Blocks of an append still under way that went out already.
   early: [number, Transfer][]
+  // The first entry you still keep, as your newest one says: null until
+  // that was read.
+  from: number | null
 }
 
 interface Connection extends EventEmitter {
@@ -142,6 +162,9 @@ const MAX = 4096
 // How long a block here already waits to hear how it came, in ms: it can
 // be read just before its download is said.
 const TOLD = 1_000
+
+// How much of a log Hypercore says at once which blocks it has.
+const PART = 4096
 
 // The most logs in one conversation: devices of everyone in it.
 export const LOGS = 64
@@ -266,7 +289,8 @@ export default class LogCarrier extends EventEmitter {
       tail: Promise.resolve(),
       told: new Map(),
       timer: null,
-      early: []
+      early: [],
+      from: null
     }
     conversation.devices = new Set(follow.devices)
     conversation.own = new Set(follow.own)
@@ -407,6 +431,25 @@ export default class LogCarrier extends EventEmitter {
     return sent
   }
 
+  // Clear a conversation's entries from before `before`, in ms, from this
+  // device: theirs once read, yours once one of the others' devices has
+  // them. Their copies stay theirs. Save `toJSON()` first: a message read
+  // and not saved can't be read again.
+  async trim(id: string, before: number): Promise<void> {
+    const conversation = this._conversations.get(id)
+    if (conversation === undefined) return
+    // As far as they're read now: what's read from here on isn't saved.
+    const theirs = [...conversation.theirs.values()].map((reader) =>
+      this._trimTheirs(reader, this._state.positions[reader.key] ?? 0, before)
+    )
+    const mine = conversation.tail.then(() => this._trimMine(id, conversation, before))
+    conversation.tail = mine.catch(noop)
+    const failed = (await Promise.allSettled([...theirs, mine])).find((r) => !fine(r))
+    // One that ended meanwhile had nothing left to clear.
+    if (failed === undefined || this._conversations.get(id) !== conversation) return
+    throw (failed as PromiseRejectedResult).reason
+  }
+
   // The devices connected now.
   peers(): Seen[] {
     return [...this._connections.keys()].map((key) => ({
@@ -452,7 +495,7 @@ export default class LogCarrier extends EventEmitter {
 
   // Appended in turn: each entry's index is what the append says, and an
   // answer goes with it.
-  _write(id: string, entry: Omit<Entry, 'at' | 'seen'>, sent: Sent | null): void {
+  _write(id: string, entry: Omit<Entry, 'at' | 'seen' | 'from'>, sent: Sent | null): void {
     const conversation = this._conversations.get(id)!
     if (sent !== null && conversation.timer !== null) {
       clearTimeout(conversation.timer)
@@ -462,11 +505,7 @@ export default class LogCarrier extends EventEmitter {
       await conversation.ready
       const { mine } = conversation
       if ((this._state.written[id] ?? 0) > mine.length) throw new Error('STALE_LOG')
-      const seen = this._seen(conversation)
-      const block = c.encode(ENTRY, { at: this.now(), seen, ...entry })
-      const { length } = await mine.append(block)
-      this._state.written[id] = length
-      for (const read of seen) conversation.told.set(b4a.toString(read.key, 'hex'), read.length)
+      const length = await this._append(id, conversation, entry, await kept(conversation))
       if (sent !== null) {
         sent.ref = b4a.toString(mine.key!, 'hex') + ':' + (length - 1)
         this._pending.set(id + ':' + (length - 1), sent)
@@ -483,6 +522,63 @@ export default class LogCarrier extends EventEmitter {
       sent.reason = err.message
       this.emit('sent', sent)
     })
+  }
+
+  async _append(
+    id: string,
+    conversation: Conversation,
+    entry: Omit<Entry, 'at' | 'seen' | 'from'>,
+    from: number
+  ): Promise<number> {
+    const seen = this._seen(conversation)
+    const block = c.encode(ENTRY, { at: this.now(), seen, ...entry, from })
+    const { length } = await conversation.mine.append(block)
+    this._state.written[id] = length
+    for (const read of seen) conversation.told.set(b4a.toString(read.key, 'hex'), read.length)
+    return length
+  }
+
+  // Their entries from before a date, as far as they were read.
+  async _trimTheirs(reader: Reader, read: number, before: number): Promise<void> {
+    const { core } = reader
+    await core.ready()
+    const end = await older(core, reader.trimmed, read, before, this.max)
+    if (end === reader.trimmed) return
+    // Or what's cleared is asked for again.
+    this._download(reader)
+    await core.clear(0, end)
+    reader.trimmed = end
+  }
+
+  // Yours, as far as the others have them. The newest entry says first what
+  // is about to go, so nobody ever waits for one that did.
+  async _trimMine(id: string, conversation: Conversation, before: number): Promise<void> {
+    const { mine } = conversation
+    await conversation.ready
+    const waiting = (this._state.sent[id] ?? []).map(([index]) => index)
+    const has = Math.min(this._state.answered[id] ?? 0, mine.length, ...waiting)
+    const from = await kept(conversation)
+    // Said to be gone, but the app ended before it was.
+    if (from > 0 && (await held(mine, from - 1, this.max)) !== null) await mine.clear(0, from)
+    const end = await older(mine, from, has, before, this.max)
+    // An answer alone isn't worth a new entry each day, nor is a log that
+    // came back shorter to be written to.
+    if (end === from || !(await says(mine, from, end, this.max))) return
+    if ((this._state.written[id] ?? 0) > mine.length) return
+    await this._append(id, conversation, ANSWER, end)
+    conversation.from = end
+    this.emit('update')
+    await mine.clear(from, end)
+  }
+
+  // Ask the others for what's not read yet, and no further than it will be.
+  // Only as far as the log goes: a range past its end is looked for in the
+  // wrong places, and what's there may never come.
+  _download(reader: Reader): void {
+    if (reader.download !== null) reader.download.destroy()
+    const start = this._state.positions[reader.key] ?? 0
+    const end = Math.min(reader.core.length, this.maxEntries)
+    reader.download = start < end ? reader.core.download({ start, end }) : null
   }
 
   // The logs read further since your last answer.
@@ -524,19 +620,23 @@ export default class LogCarrier extends EventEmitter {
       again: false,
       retry: null,
       links: new Map(),
-      held: Infinity
+      held: Infinity,
+      download: null,
+      trimmed: 0
     }
     core.on('download', (index, _, peer) =>
       this._ondownload(reader, index as number, peer as Transfer)
     )
-    core.on('append', () => this._read(id, reader))
+    core.on('append', () => {
+      this._download(reader)
+      this._read(id, reader)
+    })
     core.on('peer-add', () => this._read(id, reader))
     core
       .ready()
       .then(() => {
         reader.held = core.contiguousLength
-        // No further than it will be read.
-        core.download({ start: this._state.positions[log.key] ?? 0, end: this.maxEntries })
+        this._download(reader)
         return this._read(id, reader)
       })
       .catch(noop)
@@ -564,10 +664,20 @@ export default class LogCarrier extends EventEmitter {
           this.emit('full', id, key)
           break
         }
+        const asked = [...core.peers]
         let block: Uint8Array
         try {
-          block = await core.get(index, { timeout: this.timeout })
+          block = (await core.get(index, { timeout: this.timeout }))!
         } catch {
+          const next = await this._past(core, index, asked)
+          if (this.closed || this._conversations.get(id)?.theirs.get(key) !== reader) break
+          if (next > index) {
+            this._state.positions[key] = next
+            for (const i of reader.links.keys()) if (i < next) reader.links.delete(i)
+            this._download(reader)
+            this.emit('update')
+            continue
+          }
           reader.retry = setTimeout(() => {
             reader.retry = null
             this._read(id, reader)
@@ -626,6 +736,24 @@ export default class LogCarrier extends EventEmitter {
     }
   }
 
+  // Where to read on from when a block won't come: past it only if its
+  // writer cleared it and nobody connected has it, up to the first one that
+  // can still be read. One who connected since it was `asked` for may not
+  // have said yet what they have. Who has what is known only for the part of the log
+  // just asked about, so no further than that at once.
+  async _past(core: Core, index: number, asked: Holder[]): Promise<number> {
+    const lacks = (i: number) =>
+      core.peers.length > 0 && core.peers.every((p) => asked.includes(p) && !has(p, i))
+    const part = index - (index % PART) + PART
+    const from = Math.min(await first(core, this.max), part)
+    let next = index
+    while (next < from && lacks(next)) {
+      if ((await core.get(next, { wait: false }).catch(() => null)) !== null) break
+      next++
+    }
+    return next
+  }
+
   // Say what was read, so the others know it arrived, even by way of
   // another device: once, a moment later, for all read meanwhile.
   _answer(id: string): void {
@@ -635,7 +763,7 @@ export default class LogCarrier extends EventEmitter {
       conversation.timer = null
       if (this._conversations.get(id) !== conversation) return
       if (this._seen(conversation).length > 0) {
-        this._write(id, { text: '', action: '', type: '', body: '', answering: '' }, null)
+        this._write(id, ANSWER, null)
       }
     }, this.answer)
   }
@@ -764,6 +892,67 @@ function told(core: Core, index: number): Promise<boolean> {
   })
 }
 
+// Where a log's entries from before a date end, looked for from `start` up
+// to `end`. Entries are in the order they were written, so one that's older
+// says all before it are, whatever a wrong clock put on them.
+async function older(
+  core: Core,
+  start: number,
+  end: number,
+  before: number,
+  max: number
+): Promise<number> {
+  for (let i = end; i > start; i--) {
+    const entry = await held(core, i - 1, max)
+    if (entry !== null && entry.at < before) return i
+  }
+  return start
+}
+
+// Whether any of these entries is more than an answer.
+async function says(core: Core, start: number, end: number, max: number): Promise<boolean> {
+  for (let i = start; i < end; i++) {
+    const entry = await held(core, i, max)
+    if (entry !== null && (entry.text !== '' || entry.type !== '')) return true
+  }
+  return false
+}
+
+// The first entry a log's writer still keeps, as its newest says: no
+// further than that one.
+async function first(core: Core, max: number): Promise<number> {
+  const { length } = core
+  if (length === 0) return 0
+  const entry = await held(core, length - 1, max)
+  return entry === null ? 0 : Math.min(entry.from, length - 1)
+}
+
+// The first of your own you still keep: what your log says, so it's right
+// even when the app's state wasn't saved.
+async function kept(conversation: Conversation): Promise<number> {
+  conversation.from ??= await first(conversation.mine, Infinity)
+  return conversation.from
+}
+
+// An entry, if it's here and can be read.
+async function held(core: Core, index: number, max: number): Promise<Entry | null> {
+  const block = await core.get(index, { wait: false }).catch(() => null)
+  if (block === null) return null
+  try {
+    return decode(block, max)
+  } catch {
+    return null
+  }
+}
+
+function has(peer: Holder, index: number): boolean {
+  return index < peer.remoteContiguousLength || peer.remoteBitfield.get(index)
+}
+
+function fine(result: PromiseSettledResult<unknown>): boolean {
+  return result.status === 'fulfilled'
+}
+
 function name(id: string): string {
   return 'anypath/log/' + id
 }
@@ -788,26 +977,31 @@ const READ = {
 
 const READS = c.array(READ)
 
+// An entry with nothing to say but how far you read, and what you keep.
+const ANSWER = { text: '', action: '', type: '', body: '', answering: '' }
+
 const ENTRY = {
   preencode(state: any, m: Entry) {
     c.uint.preencode(state, m.at)
     c.string.preencode(state, m.text)
     c.string.preencode(state, m.action)
     READS.preencode(state, m.seen)
-    if (m.type === '' && m.answering === '') return
+    if (m.type === '' && m.answering === '' && m.from === 0) return
     c.string.preencode(state, m.type)
     c.string.preencode(state, m.body)
-    if (m.answering !== '') c.string.preencode(state, m.answering)
+    if (m.answering !== '' || m.from > 0) c.string.preencode(state, m.answering)
+    if (m.from > 0) c.uint.preencode(state, m.from)
   },
   encode(state: any, m: Entry) {
     c.uint.encode(state, m.at)
     c.string.encode(state, m.text)
     c.string.encode(state, m.action)
     READS.encode(state, m.seen)
-    if (m.type === '' && m.answering === '') return
+    if (m.type === '' && m.answering === '' && m.from === 0) return
     c.string.encode(state, m.type)
     c.string.encode(state, m.body)
-    if (m.answering !== '') c.string.encode(state, m.answering)
+    if (m.answering !== '' || m.from > 0) c.string.encode(state, m.answering)
+    if (m.from > 0) c.uint.encode(state, m.from)
   },
   decode(state: any): Entry {
     return {
@@ -817,7 +1011,8 @@ const ENTRY = {
       seen: READS.decode(state),
       type: state.start < state.end ? c.string.decode(state) : '',
       body: state.start < state.end ? c.string.decode(state) : '',
-      answering: named(state.start < state.end ? c.string.decode(state) : '')
+      answering: named(state.start < state.end ? c.string.decode(state) : ''),
+      from: state.start < state.end ? c.uint.decode(state) : 0
     }
   }
 }
