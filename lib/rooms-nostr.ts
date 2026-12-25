@@ -27,6 +27,8 @@ interface Known {
   // By room key and `d` tag, the id it holds.
   has: Map<string, string>
   refused: Set<string>
+  // Why it last refused to give or take one, until it does.
+  refusal: string | null
 }
 
 // Which relays hold what, for `RoomRelays` to go on from: when each was last
@@ -71,8 +73,6 @@ interface Relay {
   going: { key: string; id: string; at: number } | null
   // It asked us to slow down: nothing more until the next check.
   paused: boolean
-  // Why it last refused to give or take a record, until it does.
-  refusal: string | null
   off: () => void
 }
 
@@ -141,7 +141,12 @@ export default class RoomRelays extends EventEmitter {
       const ids = new Set(has)
       const held = events.filter((e) => ids.has(e.id)).map((e) => [keyOf(e), e.id] as const)
       const whole = held.length === ids.size && keys.every((key) => rooms.includes(key))
-      this._known.set(url, { full: whole ? full : null, has: new Map(held), refused: new Set() })
+      this._known.set(url, {
+        full: whole ? full : null,
+        has: new Map(held),
+        refused: new Set(),
+        refusal: null
+      })
     }
   }
 
@@ -164,7 +169,6 @@ export default class RoomRelays extends EventEmitter {
       queue: new Map(),
       going: null,
       paused: false,
-      refusal: null,
       off: () => {}
     }
     const ondata = (data: any) => this._ondata(relay, data)
@@ -178,7 +182,7 @@ export default class RoomRelays extends EventEmitter {
 
     this._relays.set(url, relay)
     if (!this._known.has(url)) {
-      this._known.set(url, { full: null, has: new Map(), refused: new Set() })
+      this._known.set(url, { full: null, has: new Map(), refused: new Set(), refusal: null })
     }
     this._subscribe(relay)
     this.emit('update')
@@ -207,10 +211,10 @@ export default class RoomRelays extends EventEmitter {
     return count
   }
 
-  // What a relay that's attached said when it wouldn't give or take a record,
-  // or null while it does.
+  // What a relay said when it wouldn't give or take a record, or null while
+  // it does.
   refusal(url: string): string | null {
-    return this._relays.get(url)?.refusal ?? null
+    return this._known.get(url)?.refusal ?? null
   }
 
   check(): void {
@@ -331,6 +335,10 @@ export default class RoomRelays extends EventEmitter {
     if (id === relay.authId) {
       relay.authId = null
       relay.authed = ok
+      if (!ok) {
+        this._known.get(relay.url)!.refusal = reason
+        this.emit('update')
+      }
       if (ok && relay.unauthed) this._again(relay)
       return
     }
@@ -340,13 +348,13 @@ export default class RoomRelays extends EventEmitter {
     const known = this._known.get(relay.url)!
     if (ok || reason.startsWith('duplicate:')) {
       known.has.set(key, id)
-      relay.refusal = null
+      known.refusal = null
       this.emit('update')
     } else if (reason.startsWith('auth-required:')) {
       return this._needsAuth(relay)
     } else if (FINAL.some((prefix) => reason.startsWith(prefix))) {
       known.refused.add(id)
-      relay.refusal = reason
+      known.refusal = reason
       this.emit('update')
     } else {
       // Rate limited, or trouble of its own: later, unless a newer one is
@@ -359,7 +367,7 @@ export default class RoomRelays extends EventEmitter {
   }
 
   _closed(relay: Relay, id: string, reason: unknown): void {
-    if (typeof reason === 'string') relay.refusal = reason
+    if (typeof reason === 'string') this._known.get(relay.url)!.refusal = reason
     if (typeof reason === 'string' && reason.startsWith('auth-required:')) {
       relay.subs.get(id)!.state = 'closed'
       relay.on = false
@@ -391,7 +399,8 @@ export default class RoomRelays extends EventEmitter {
   _served(relay: Relay, id: string): void {
     const sub = relay.subs.get(id)!
     if (sub.state !== 'asked') return
-    relay.refusal = null
+    const known = this._known.get(relay.url)!
+    if (known.refused.size === 0) known.refusal = null
     if (sub.page > 0) {
       relay.socket.write(JSON.stringify(['CLOSE', id]))
       relay.subs.delete(id)

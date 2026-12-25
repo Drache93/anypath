@@ -663,6 +663,10 @@ test('why a relay refuses is there to say, until it takes one', async (t) => {
   ana.rooms.put('home', 'picture', cat, SHARED)
   await settle()
   t.is(ana.paths.refusal(relay.url), 'blocked: not on the list')
+  ana.paths.detach(relay.url)
+  ana.paths.attach(relay.url, relay.connect())
+  await settle()
+  t.is(ana.paths.refusal(relay.url), 'blocked: not on the list', 'and once back')
   relay.refuse = null
   c.tick(1000)
   ana.rooms.put('home', 'picture', b4a.from('a dog'), SHARED)
