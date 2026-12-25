@@ -206,6 +206,30 @@ test('dated far ahead: refused from others, signed again if yours', (t) => {
   t.is(text(again.get('home', 'profile')?.data), 'ana')
 })
 
+test('steady: a start with the clock behind undoes nothing', (t) => {
+  const c = clock(NOW)
+  const ana = new Rooms(ANA, { now: c.now, steady: true })
+  ana.follow('home', SECRET)
+  ana.put('home', 'stove', b4a.from('v1'))
+  ana.put('home', 'loft', b4a.from('v1'))
+  const elsewhere = ana.events('home')
+  c.tick(1000)
+  ana.put('home', 'stove', b4a.from('v2'))
+  ana.put('home', 'loft', b4a.alloc(0))
+
+  const behind = clock(NOW - 48 * AHEAD * 1000)
+  const again = new Rooms(ANA, { now: behind.now, steady: true, state: copy(ana) })
+  again.follow('home', SECRET)
+  t.alike(again.events('home'), ana.events('home'), 'as they were signed')
+  for (const event of elsewhere) t.is(again.take(event), false)
+  t.is(text(again.get('home', 'stove')?.data), 'v2')
+  t.is(again.get('home', 'loft')?.data.byteLength, 0, 'still gone')
+
+  // Changed before the clock is right again: later than both.
+  again.put('home', 'stove', b4a.from('v3'))
+  t.ok(again.events('home').every((e) => e.created_at >= NOW / 1000 - 1))
+})
+
 test('no one author can fill a room: their newest are kept, theirs too', (t) => {
   const c = clock(NOW)
   const ana = member(ANA, c)
