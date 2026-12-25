@@ -104,6 +104,8 @@ swarm.on('connection', (conn) => links.add(conn))
 swarm.join(rooms.topic(secret))
 ```
 
+A room keeps 256 records, 8 from each author, and past that the oldest goes. An app that needs more, such as someone's own notes on their own devices, says so with `most` and `each`, the same for everyone in the room. With `trusted: true` the signatures in `state` aren't checked again, for state only your app can have written: with thousands of records it saves seconds at the start.
+
 Either path is enough. Relays hold records for people who are never online together; links need no relay. Records travel as they were signed, so everyone settles on the same newest one whichever way it came. Without the secret a record is one unknown key with sealed data, and a link shows only that some room is there. Each record is signed by its author, and nobody else in the room can change it, replay an old one or pass it off as from another room. Anyone who ever had the secret can read what's shared under it, and can push a record off a relay with junk dated later; its author's device puts it back, and links still carry it.
 
 ## Usage

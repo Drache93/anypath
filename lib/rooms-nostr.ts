@@ -14,6 +14,11 @@ const MAX_FRAME = 65536
 const DAY = 24 * 60 * 60
 // How long a relay has to answer before we go on without it, in seconds.
 const ANSWER = 30
+// A relay may answer with only its newest, however many it holds, and say
+// that's all. An answer this long may be cut off, so older ones are asked for.
+const LONG = 50
+// The most answers read for one room at a time.
+const PAGES = 200
 // A relay saying one of these won't take the event however often it's asked.
 const FINAL = ['invalid:', 'blocked:', 'pow:', 'restricted:', 'replaced:']
 
@@ -30,6 +35,13 @@ interface Sub {
   key: string
   state: 'asked' | 'served' | 'closed'
   at: number
+  // How many answers came before this one, and the latest date it asks for:
+  // the first, with no end, stays open for what's new.
+  page: number
+  until: number
+  // What it brought so far, and the oldest date in it.
+  count: number
+  oldest: number
 }
 
 interface Relay {
@@ -157,7 +169,7 @@ export default class RoomRelays extends EventEmitter {
         for (const [id, sub] of [...relay.subs]) {
           if (sub.state === 'closed') {
             relay.subs.delete(id)
-            this._request(relay, sub.key)
+            this._request(relay, sub.key, sub.page, sub.until)
           } else if (sub.state === 'asked' && now - sub.at >= ANSWER) {
             // It never answered: the other rooms don't wait for it.
             relay.socket.write(JSON.stringify(['CLOSE', id]))
@@ -210,11 +222,13 @@ export default class RoomRelays extends EventEmitter {
     for (const key of this.rooms.keys().keys()) this._request(relay, key)
   }
 
-  _request(relay: Relay, key: string): void {
+  _request(relay: Relay, key: string, page = 0, until = Infinity): void {
     const id = 'rooms-' + ++this._subs
     const filter: Record<string, unknown> = { kinds: [KIND], authors: [key] }
     if (relay.since !== null) filter.since = relay.since
-    relay.subs.set(id, { key, state: 'asked', at: this._seconds() })
+    if (until !== Infinity) filter.until = until
+    const at = this._seconds()
+    relay.subs.set(id, { key, state: 'asked', at, page, until, count: 0, oldest: Infinity })
     relay.socket.write(JSON.stringify(['REQ', id, filter]))
   }
 
@@ -234,11 +248,15 @@ export default class RoomRelays extends EventEmitter {
     const reason = typeof c === 'string' ? c : ''
     if (type === 'AUTH' && typeof a === 'string') this._answerAuth(relay, a)
     else if (type === 'OK' && typeof a === 'string') this._ok(relay, a, b === true, reason)
-    else if (type === 'EOSE' && relay.subs.has(a)) this._answered(relay, a, 'served')
+    else if (type === 'EOSE' && relay.subs.has(a)) this._served(relay, a)
     else if (type === 'CLOSED' && relay.subs.has(a)) this._closed(relay, a, b)
     else if (type === 'EVENT' && relay.subs.has(a)) {
       // Still sending, however slowly: the other rooms wait behind this one.
       for (const sub of relay.subs.values()) sub.at = this._seconds()
+      const sub = relay.subs.get(a)!
+      sub.count++
+      const at = (b as { created_at?: unknown } | null)?.created_at
+      if (Number.isSafeInteger(at)) sub.oldest = Math.min(sub.oldest, at as number)
       this._event(relay, b)
     }
   }
@@ -296,6 +314,21 @@ export default class RoomRelays extends EventEmitter {
     relay.unauthed = false
     relay.authed = false
     this._subscribe(relay)
+  }
+
+  // One answer is in: ask for what's older, if there may be more.
+  _served(relay: Relay, id: string): void {
+    const sub = relay.subs.get(id)!
+    if (sub.state !== 'asked') return
+    const { key, page, until, count, oldest } = sub
+    if (count >= LONG && page + 1 < PAGES && oldest !== Infinity) {
+      // From that second again, as some of it may be missing, unless that's
+      // all there was.
+      this._request(relay, key, page + 1, oldest < until ? oldest : until - 1)
+    }
+    if (page > 0) relay.socket.write(JSON.stringify(['CLOSE', id]))
+    this._answered(relay, id, 'served')
+    if (page > 0) relay.subs.delete(id)
   }
 
   // Once every room is answered for, what we hold and it doesn't goes to it.

@@ -314,3 +314,64 @@ test('a slow relay is waited for while it keeps sending', async (t) => {
   t.is(ana.records('home').length, 2)
   t.ok(paths.live())
 })
+
+const LARGE = { most: 5000, each: 5000 }
+
+function large(c: { now: () => number }, relay: FakeRelay) {
+  const rooms = new Rooms(ANA, { now: c.now, ...LARGE })
+  const paths = new RoomRelays(rooms, { now: c.now })
+  rooms.follow('notes', SECRET)
+  paths.attach(relay.url, relay.connect())
+  return { rooms, paths }
+}
+
+test('a relay that answers with only its newest is asked for the older ones', async (t) => {
+  const c = clock(NOW)
+  const relay = new FakeRelay()
+  const phone = large(c, relay)
+  await settle()
+  for (let i = 0; i < 180; i++) {
+    // Several in one second, across where an answer ends.
+    if (i % 7 === 0) c.tick(1000)
+    phone.rooms.put('notes', 'note ' + i, b4a.from('n' + i))
+  }
+  while (relay.events.length < 180) await settle()
+
+  relay.most = 60
+  const next = large(c, relay)
+  const before = relay.frames('EVENT').length
+  while (!next.paths.live()) await settle()
+  t.is(next.rooms.records('notes').length, 180)
+  t.is(relay.frames('EVENT').length, before, 'none is given back to it')
+  t.is(relay.sockets[1]._subs.size, 1, 'only the one for what is new stays open')
+
+  c.tick(1000)
+  phone.rooms.put('notes', 'note 0', b4a.from('changed'))
+  await settle()
+  t.is(b4a.toString(next.rooms.get('notes', 'note 0')!.data), 'changed')
+})
+
+test('a relay that says the same for every page ends somewhere', async (t) => {
+  const c = clock(NOW)
+  const relay = new FakeRelay()
+  const phone = large(c, relay)
+  await settle()
+  for (let i = 0; i < 60; i++) phone.rooms.put('notes', 'note ' + i, b4a.from('x'))
+  while (relay.events.length < 60) await settle()
+
+  const socket = relay.connect()
+  let asked = 0
+  socket._onmessage = ([type, id]: any[]) => {
+    if (type !== 'REQ') return
+    asked++
+    for (const event of relay.events) socket.raw(JSON.stringify(['EVENT', id, event]))
+    socket.raw(JSON.stringify(['EOSE', id]))
+  }
+  const rooms = new Rooms(ANA, { now: c.now, ...LARGE })
+  const paths = new RoomRelays(rooms, { now: c.now })
+  rooms.follow('notes', SECRET)
+  paths.attach(relay.url, socket)
+  while (!paths.live()) await settle()
+  t.is(rooms.records('notes').length, 60)
+  t.ok(asked <= 200)
+})

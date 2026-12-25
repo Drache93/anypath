@@ -348,3 +348,28 @@ test('only the slots the app names are taken, from anyone', (t) => {
     ['card', 'picture']
   )
 })
+
+test('a room for thousands, when the app says so', (t) => {
+  const c = clock(NOW)
+  const large = { most: 5000, each: 5000, now: c.now }
+  const phone = new Rooms(ANA, large)
+  phone.follow('notes', SECRET)
+  for (let i = 0; i < RECORDS + 10; i++) phone.put('notes', 'note ' + i, b4a.from('x'))
+  t.is(phone.records('notes').length, RECORDS + 10)
+  const again = new Rooms(ANA, { ...large, state: copy(phone), trusted: true })
+  again.follow('notes', SECRET)
+  t.is(again.records('notes').length, RECORDS + 10)
+})
+
+test('trusted state is still only what the room’s secret opens', (t) => {
+  const ana = member(ANA)
+  ana.put('home', 'profile', b4a.from('ana'))
+  const state = copy(ana)
+  state.home.push({ ...state.home[0], content: 'junk' }, null, {})
+  const rooms = new Rooms(ANA, { now: () => NOW, state, trusted: true })
+  rooms.follow('home', SECRET)
+  t.is(rooms.records('home').length, 1)
+  const late = new Rooms(ANA, { now: () => NOW, trusted: true })
+  late.follow('home', SECRET)
+  t.is(late.take({ ...state.home[0], sig: '0'.repeat(128) }), null, 'what comes in is checked')
+})

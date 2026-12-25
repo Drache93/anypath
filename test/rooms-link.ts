@@ -318,3 +318,18 @@ test('a channel opened again and again is turned down in the end', async (t) => 
   }
   t.ok(opened > 0 && opened < 10)
 })
+
+test('a room for thousands goes over a link, in several lists', async (t) => {
+  const large = { now: clock(NOW).now, most: 5000, each: 5000 }
+  const both = [0, 1].map(() => {
+    const rooms = new Rooms(b4a.alloc(32, 3), large)
+    rooms.follow('notes', SECRET)
+    return { rooms, links: new RoomLinks(rooms, () => SECRET) }
+  })
+  for (let i = 0; i < 600; i++) both[0].rooms.put('notes', 'note ' + i, b4a.from('x'))
+  const [a, b] = await pair(t)
+  both[0].links.add(a)
+  both[1].links.add(b)
+  for (let i = 0; i < 100 && both[1].rooms.records('notes').length < 600; i++) await settle()
+  t.is(both[1].rooms.records('notes').length, 600)
+})

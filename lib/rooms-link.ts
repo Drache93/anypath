@@ -6,11 +6,13 @@ import { RECORDS, isRecord, label } from './rooms.ts'
 import type Rooms from './rooms.ts'
 
 // The most a message may be, checked before it's read: an event is under a
-// relay's frame, and a list holds at most `RECORDS` records.
+// relay's frame, and a list names at most `LIST` records.
 const MAX = 65536
 // Messages that make no sense before a link's channel is closed.
 const BAD = 8
-// The most a list may name: a room's records, and some of ours past those.
+// The records named in one list we send: a room with more takes several. And
+// the most in one of theirs.
+const LIST = RECORDS
 const MOST = RECORDS * 2
 
 interface Channel {
@@ -184,7 +186,9 @@ export default class RoomLinks {
       if (link.proved) return
       if (!b4a.equals(data, theirs)) return drop()
       link.proved = true
-      link.have.send(json(this.rooms.events(id).map(entry)))
+      const all = this.rooms.events(id).map(entry)
+      do link.have.send(json(all.splice(0, LIST)))
+      while (all.length > 0)
     })
     link.have = add((data) => {
       if (link.proved) this._onhave(link, parse(data))
@@ -205,7 +209,7 @@ export default class RoomLinks {
     for (const [name, at, id] of list) {
       if (!this.rooms.wants(link.id, name, at, id) || link.asked.get(name) === id) continue
       // Asked longest ago, and it never came.
-      if (link.asked.size >= MOST) link.asked.delete(link.asked.keys().next().value!)
+      if (link.asked.size >= this.rooms.most * 2) link.asked.delete(link.asked.keys().next().value!)
       link.asked.set(name, id)
       names.push(name)
     }
