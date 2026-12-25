@@ -407,7 +407,7 @@ test('a block read before its download is said still says its link', async (t) =
   await carrier.ready()
   await new Promise((resolve) => setTimeout(resolve, 0))
   const arrived: Promise<Incoming> = next(carrier, 'message')
-  theirs.append(mine.blocks[0])
+  theirs.append(mine.blocks[0]!)
   await new Promise((resolve) => setTimeout(resolve, 0))
   theirs.emit('download', 0, 1, { stream })
   t.is((await arrived).link, 'bluetooth')
@@ -774,7 +774,7 @@ test('a reader from before a message named another still reads its words', async
     key: b4a.from(key, 'hex'),
     encryption: { key: b4a.from(encryption, 'hex') }
   } as never)
-  const block = await core.get(0)
+  const block = (await core.get(0))!
   // As it was read then: what comes after is left alone.
   const state = { buffer: block, start: 0, end: block.byteLength }
   c.uint.decode(state)
@@ -784,4 +784,191 @@ test('a reader from before a message named another still reads its words', async
   t.is(c.string.decode(state), '', 'not data')
   t.is(c.string.decode(state), '')
   await core.close()
+})
+
+// A clock the tests move, and entries too old to keep from before `NOON`.
+const NOON = 1_000_000
+
+function clock(at = 1) {
+  const now = () => now.at
+  now.at = at
+  return now
+}
+
+function soon() {
+  return new Promise((resolve) => setTimeout(resolve, 50))
+}
+
+async function until(done: () => boolean) {
+  while (!done()) await new Promise((resolve) => setTimeout(resolve, 5))
+}
+
+function own(carrier: LogCarrier, id: string) {
+  return carrier._conversations.get(id)!.mine as any
+}
+
+test('trimmed entries are gone from both devices, and messages still go', async (t) => {
+  const now = clock()
+  const a = await device(t, 'a', { now })
+  const b = await device(t, 'b', { now })
+  await meet(a, b)
+  const hangUp = await connect(a, b)
+
+  const got: string[] = []
+  b.carrier.on('message', (m) => got.push((m as Incoming).text))
+  a.carrier.send(to('b'), { text: 'old' })
+  a.carrier.send(to('b'), { text: 'older than it looks' })
+  await until(() => a.carrier.toJSON().answered.b === 2)
+  now.at = NOON
+  const kept = next(b.carrier, 'message')
+  a.carrier.send(to('b'), { text: 'new' })
+  await kept
+  await soon()
+
+  const mine = own(a.carrier, 'b')
+  const theirs = b.carrier._conversations.get('a')!.theirs.values().next().value!.core as any
+  await b.carrier.trim('a', NOON)
+  await soon()
+  t.absent(await theirs.has(0), 'and not asked for again')
+  t.absent(await theirs.has(1))
+  t.ok(await theirs.has(2), 'the new one stays')
+  t.ok(await mine.has(0), 'their copy is theirs')
+
+  await a.carrier.trim('b', NOON)
+  t.absent(await mine.has(0))
+  t.absent(await mine.has(1))
+  t.ok(await mine.has(2))
+
+  const after = next(b.carrier, 'message')
+  const delivered = next(a.carrier, 'sent', (s) => s.state === 'delivered')
+  a.carrier.send(to('b'), { text: 'after' })
+  await after
+  await delivered
+  t.alike(got, ['old', 'older than it looks', 'new', 'after'])
+  hangUp()
+})
+
+test('what nobody has yet is never cleared, however old', async (t) => {
+  const now = clock()
+  const a = await device(t, 'a', { now })
+  const b = await device(t, 'b', { now })
+  await meet(a, b)
+  a.carrier.send(to('b'), { text: 'waiting' })
+  await soon()
+  now.at = NOON
+  await a.carrier.trim('b', NOON)
+
+  const arrived = next(b.carrier, 'message')
+  const hangUp = await connect(a, b)
+  t.is((await arrived).text, 'waiting')
+  hangUp()
+})
+
+test('what is not read yet is never cleared', async (t) => {
+  const now = clock()
+  const { a, b, cores } = fakes({ now, timeout: 20 })
+  const { mineA } = await pair(a, b)
+  core(cores, mineA.key).failGets = 1
+  const arrived = next(b, 'message')
+  a.send(fake('b'), { text: 'late' })
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  now.at = NOON
+  await b.trim('a', NOON)
+  t.is((await arrived).text, 'late')
+  await Promise.all([a.close(), b.close()])
+})
+
+test('a device back where cleared entries were reads on from what is kept', async (t) => {
+  const now = clock()
+  const a = await device(t, 'a', { now })
+  const b = await device(t, 'b', { now })
+  await meet(a, b)
+  const hangUp = await connect(a, b)
+  a.carrier.send(to('b'), { text: 'one' })
+  a.carrier.send(to('b'), { text: 'two' })
+  await until(() => a.carrier.toJSON().answered.b === 2)
+  hangUp()
+  now.at = NOON
+  await a.carrier.trim('b', NOON)
+  a.carrier.send(to('b'), { text: 'three' })
+  await soon()
+
+  // The same device from before it read anything, its store new.
+  const back = await device(t, 'c', { now, timeout: 100 })
+  back.keyPair = b.keyPair
+  back.carrier.follow('a', { logs: [await a.carrier.mine('b')], devices: [a.key] })
+  const got: string[] = []
+  back.carrier.on('message', (m) => got.push((m as Incoming).text))
+  const arrived = next(back.carrier, 'message')
+  const over = await connect(a, back)
+  await arrived
+  t.alike(got, ['three'], 'not stuck on what will never come')
+  over()
+})
+
+test('a trim is said by the log itself, so a lost state changes nothing', async (t) => {
+  const now = clock()
+  const { a, b, cores } = fakes({ now })
+  const { mineA, mineB } = await pair(a, b)
+  a.send(fake('b'), { text: 'one' })
+  await until(() => a.toJSON().answered.b === 1)
+  const state = a.toJSON()
+  now.at = NOON
+  await a.trim('b', NOON)
+  const { length } = core(cores, mineA.key)
+  await a.trim('b', NOON)
+  t.is(core(cores, mineA.key).length, length, 'nothing more to say')
+  await a.close()
+
+  const again = new LogCarrier(new FakeStore('a', cores), b4a.alloc(32, 'a'), { state, now })
+  again.follow('b', { logs: [mineB], devices: ['bb'] })
+  again.send(fake('b'), { text: 'two' })
+  await soon()
+  const block = core(cores, mineA.key).blocks.at(-1)!
+  t.is(block[block.byteLength - 1], 1, 'the newest entry still says where it starts')
+  await Promise.all([again.close(), b.close()])
+})
+
+test('answers alone are not worth a new entry', async (t) => {
+  const now = clock()
+  const { a, b, cores } = fakes({ now })
+  const { mineB } = await pair(a, b)
+  a.send(fake('b'), { text: 'one' })
+  await until(() => a.toJSON().answered.b === 1)
+  a.send(fake('b'), { text: 'two' })
+  await until(() => b.toJSON().answered.a === 1)
+  now.at = NOON
+  const { length } = core(cores, mineB.key)
+  await b.trim('a', NOON)
+  t.is(core(cores, mineB.key).length, length)
+  await Promise.all([a.close(), b.close()])
+})
+
+test('a log rolled back is not written to by a trim', async (t) => {
+  const now = clock()
+  const { a, b, cores } = fakes({ now })
+  const { mineA } = await pair(a, b)
+  a.send(fake('b'), { text: 'one' })
+  a.send(fake('b'), { text: 'two' })
+  await until(() => a.toJSON().answered.b === 2)
+  core(cores, mineA.key).truncate(1)
+  now.at = NOON
+  await a.trim('b', NOON)
+  t.is(core(cores, mineA.key).length, 1)
+  await Promise.all([a.close(), b.close()])
+})
+
+test('all of a log comes at once, not one entry after another', async (t) => {
+  const a = await device(t, 'a')
+  const b = await device(t, 'b')
+  await meet(a, b)
+  for (let i = 0; i < 20; i++) a.carrier.send(to('b'), { text: 'line ' + i })
+  await until(() => own(a.carrier, 'b').length === 20)
+  const theirs = b.carrier._conversations.get('a')!.theirs.values().next().value!
+  // Not read on, so only what was asked for ahead comes.
+  theirs.running = true
+  const hangUp = await connect(a, b)
+  await until(() => theirs.core.contiguousLength === 20)
+  t.pass()
+  hangUp()
 })

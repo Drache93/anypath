@@ -107,8 +107,10 @@ npm install --prefix cli && npm test --prefix cli
   - A read moves on only once its block arrived; a block that won't come stops reading until the next append. Only a block that doesn't decode is passed over. One reader per log.
   - Which kind of link carried a message comes from the peer its block came from (`Incoming.link`) or first went to (`Sent.link`), never from who's connected: two links to one device can be up at once, and Hypercore often sends a block over both, so the two ends may differ. Hypercore stores a block before it says `download`, so a read waits for that a moment, and an `upload` can come before `append` resolves, so it's kept until then. A block that came last run has none.
   - Appends go one after another, and a sent message is keyed by the index its append returned. Pending sends are in `toJSON().sent`, so they reach `delivered` after a restart under the same id.
+  - `trim(id, before)` clears older entries on this device alone: theirs once read, yours once one of the others' devices has them and nothing in them still waits. Every entry of yours then says the first one you keep (`from`, trailing, skipped by older readers), written before anything is cleared; whoever finds a block won't come looks at the newest entry and reads on from there. The log itself holds `from`, never the state. Save the state before a trim.
+  - What's asked for ahead ends where the log does (`_download`, again on each append): Hypercore picks parts of a range at random, so one past the end mostly asks for nothing.
   - `written` guards against a rolled-back store (a restored backup): writing to it would fork your log, so it fails with `STALE_LOG`.
   - The log key derivation (`logKey`) is pinned by a test vector: keys are handed over in person, so it can't change.
-    Next: "delivered to k of N" in rooms, removing someone from a room (new logs under a new key for those left), clearing old entries, and handing log keys to a conversation's new devices.
+    Next: "delivered to k of N" in rooms, removing someone from a room (new logs under a new key for those left), and handing log keys to a conversation's new devices.
 - Measure BLE and sound throughput between two real phones; the caps are guesses until then.
 - Open question: allow sealed direct messages over sound?
