@@ -664,11 +664,12 @@ export default class LogCarrier extends EventEmitter {
           this.emit('full', id, key)
           break
         }
+        const asked = [...core.peers]
         let block: Uint8Array
         try {
           block = (await core.get(index, { timeout: this.timeout }))!
         } catch {
-          const next = await this._past(core, index)
+          const next = await this._past(core, index, asked)
           if (this.closed || this._conversations.get(id)?.theirs.get(key) !== reader) break
           if (next > index) {
             this._state.positions[key] = next
@@ -737,13 +738,16 @@ export default class LogCarrier extends EventEmitter {
 
   // Where to read on from when a block won't come: past it only if its
   // writer cleared it and nobody connected has it, up to the first one that
-  // can still be read. Who has what is known only for the part of the log
+  // can still be read. One who connected since it was `asked` for may not
+  // have said yet what they have. Who has what is known only for the part of the log
   // just asked about, so no further than that at once.
-  async _past(core: Core, index: number): Promise<number> {
+  async _past(core: Core, index: number, asked: Holder[]): Promise<number> {
+    const lacks = (i: number) =>
+      core.peers.length > 0 && core.peers.every((p) => asked.includes(p) && !has(p, i))
     const part = index - (index % PART) + PART
     const from = Math.min(await first(core, this.max), part)
     let next = index
-    while (next < from && core.peers.length > 0 && !core.peers.some((p) => has(p, next))) {
+    while (next < from && lacks(next)) {
       if ((await core.get(next, { wait: false }).catch(() => null)) !== null) break
       next++
     }

@@ -1091,3 +1091,19 @@ test('past a long run of cleared entries, nothing kept is missed', async (t) => 
   t.alike(got, ['new', 'newer'])
   hangUp()
 })
+
+test('one who just connected gets the time to say what they have', async (t) => {
+  const { mine, old, rest } = await cleared(clock())
+  const { c, log, got } = behind(mine, [null, null, ...rest], { timeout: 60 })
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  // Just before the wait ends, and before their blocks are known.
+  const late = peer(0, 0)
+  log.peers = [late]
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  t.alike(got, [], 'not passed over')
+  late.remoteBitfield = peer(0, 4).remoteBitfield
+  log.blocks = [...old, ...rest]
+  await until(() => got.length === 3)
+  t.alike(got, ['one', 'two', 'three'])
+  await c.close()
+})
