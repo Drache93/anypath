@@ -30,9 +30,10 @@ interface Known {
 }
 
 // Which relays hold what, for `RoomRelays` to go on from: when each was last
-// asked for everything, and the ids of ours it holds.
+// asked for everything, of which rooms by their keys, and the ids of ours it
+// holds.
 export interface RelaysState {
-  [url: string]: { full: number | null; has: string[] }
+  [url: string]: { full: number | null; rooms: string[]; has: string[] }
 }
 
 interface Sub {
@@ -43,9 +44,8 @@ interface Sub {
   // the first, with no end, stays open for what's new.
   page: number
   until: number
-  // The dates of what it brought so far, and whether any was news.
+  // The dates of what it brought so far.
   dates: number[]
-  fresh: boolean
 }
 
 interface Relay {
@@ -110,23 +110,28 @@ export default class RoomRelays extends EventEmitter {
     })
   }
 
-  // Only what we hold now: anything else is asked for.
+  // To save together with the rooms' own `toJSON`.
   toJSON(): RelaysState {
     const ours = new Set(this._events().map((e) => e.id))
+    const rooms = [...this.rooms.keys().keys()]
     return Object.fromEntries(
       [...this._known].map(([url, { full, has }]) => [
         url,
-        { full, has: [...has.values()].filter((id) => ours.has(id)) }
+        { full, rooms, has: [...has.values()].filter((id) => ours.has(id)) }
       ])
     )
   }
 
+  // Where a record it held is gone from here, or a room is new, everything is
+  // asked for again.
   _restore(state: RelaysState): void {
     const events = this._events()
-    for (const [url, { full, has }] of Object.entries(state)) {
+    const keys = [...this.rooms.keys().keys()]
+    for (const [url, { full, rooms, has }] of Object.entries(state)) {
       const ids = new Set(has)
       const held = events.filter((e) => ids.has(e.id)).map((e) => [keyOf(e), e.id] as const)
-      this._known.set(url, { full, has: new Map(held), refused: new Set() })
+      const whole = held.length === ids.size && keys.every((key) => rooms.includes(key))
+      this._known.set(url, { full: whole ? full : null, has: new Map(held), refused: new Set() })
     }
   }
 
@@ -263,7 +268,7 @@ export default class RoomRelays extends EventEmitter {
     if (relay.since !== null) filter.since = relay.since
     if (until !== Infinity) filter.until = until
     const at = this._seconds()
-    relay.subs.set(id, { key, state: 'asked', at, page, until, dates: [], fresh: false })
+    relay.subs.set(id, { key, state: 'asked', at, page, until, dates: [] })
     relay.socket.write(JSON.stringify(['REQ', id, filter]))
   }
 
@@ -288,7 +293,7 @@ export default class RoomRelays extends EventEmitter {
     else if (type === 'EVENT' && relay.subs.has(a)) {
       // Still sending, however slowly: the other rooms wait behind this one.
       for (const sub of relay.subs.values()) sub.at = this._seconds()
-      this._read(relay, relay.subs.get(a)!, b)
+      this._read(relay.subs.get(a)!, b)
       this._event(relay, b)
     }
   }
@@ -350,10 +355,9 @@ export default class RoomRelays extends EventEmitter {
 
   // One of the records asked for. A relay that ignores `until` brings what's
   // later, which leads nowhere.
-  _read(relay: Relay, sub: Sub, event: unknown): void {
+  _read(sub: Sub, event: unknown): void {
     if (sub.state !== 'asked' || !isRecord(event) || event.created_at > sub.until) return
     sub.dates.push(event.created_at)
-    if (this._known.get(relay.url)!.has.get(keyOf(event)) !== event.id) sub.fresh = true
   }
 
   // One answer is in: ask for what's older, if there may be more.
@@ -374,15 +378,18 @@ export default class RoomRelays extends EventEmitter {
   // The date to go on from, or null when that was all, or all there's room for.
   // Records come newest first, but for one that's passed on just then and may
   // be of any date: so not the oldest date, but one a little before the end.
-  _older({ page, until, dates, fresh }: Sub): number | null {
-    if (dates.length < LONG || page > (this.rooms.most / LONG) * 2) return null
+  // Holding a whole page already says nothing of what's older: a read cut
+  // short, or another device's late ones, leave gaps below it.
+  _older({ page, until, dates }: Sub): number | null {
+    // Not `a < b || c > (d)`: Bare reads that as a call with type arguments.
+    const pages = (this.rooms.most / LONG) * 2
+    if (dates.length < LONG || page > pages) return null
     dates.sort((a, b) => b - a)
     const near = dates[Math.floor(dates.length * 0.9)]
     const next = near < until ? near : dates[dates.length - 1]
     // From that second again, as some of it may be missing, unless that's all
     // there was.
-    if (next === until) return until - 1
-    return fresh ? next : null
+    return next === until ? until - 1 : next
   }
 
   // Once every room is answered for, what we hold and it doesn't goes to it.
@@ -395,16 +402,19 @@ export default class RoomRelays extends EventEmitter {
   _settle(relay: Relay): void {
     const subs = [...relay.subs.values()]
     const states = subs.map((sub) => sub.state)
-    // Refused part of the way, what it holds isn't known yet.
-    const partly = subs.some((sub) => sub.page > 0 && sub.state === 'closed')
-    const on = !partly && !states.includes('asked') && states.includes('served')
+    const on = !states.includes('asked') && states.includes('served')
     if (on && !states.includes('closed') && relay.since === null) {
       this._known.get(relay.url)!.full = this._seconds()
       relay.since = this._seconds() - DAY
     }
     relay.on = on
     if (on) {
-      for (const room of this.rooms.followed()) {
+      // Refused part of the way, what it holds of a room isn't known yet.
+      const partly = new Set(
+        subs.filter((s) => s.page > 0 && s.state === 'closed').map((s) => s.key)
+      )
+      for (const [key, room] of this.rooms.keys()) {
+        if (partly.has(key)) continue
         for (const event of this.rooms.events(room)) this._give(relay, event)
       }
     }

@@ -382,3 +382,20 @@ test('trusted state skips the signatures, and nothing else', (t) => {
   late.follow('home', SECRET)
   t.is(late.take(copy(profile)), null, 'what comes in is checked')
 })
+
+test('a full room with nothing to make way still asks for a new one of yours', (t) => {
+  const c = clock(NOW)
+  const opts = { now: c.now, shared: ['picture'], most: 20, each: 20 }
+  const phone = new Rooms(ANA, opts)
+  phone.follow('notes', SECRET)
+  phone.put('notes', 'picture', b4a.from('x'), { shared: true })
+  for (let i = 0; i < 19; i++) phone.put('notes', 'note ' + i, b4a.from('x'))
+  const mac = new Rooms(ANA, { ...opts, state: JSON.parse(JSON.stringify(phone)) })
+  mac.follow('notes', SECRET)
+  c.tick(1000)
+  phone.put('notes', 'new', b4a.from('x'))
+  const event = phone.events('notes').at(-1)!
+  const held: [string, number, string][] = [[event.tags[0][1], event.created_at, event.id]]
+  t.alike(mac.wanted('notes', held), held)
+  t.ok(mac.take(event))
+})

@@ -260,6 +260,7 @@ export default class Rooms extends EventEmitter {
   wanted(id: string, held: [name: string, at: number, id: string][]): typeof held {
     const room = this._rooms.get(id)!
     // In a full room, what a new one has to be newer than: looked for once.
+    // With nothing to make way it's asked for, and `take` decides.
     const full = room.records.size >= this.most
     const oldest = full ? this._replaceable(room) : null
     return held.filter(([name, at, eventId]) => {
@@ -268,7 +269,7 @@ export default class Rooms extends EventEmitter {
       if (at > this._latest(before !== undefined)) return false
       const event = { created_at: at, id: eventId }
       if (before !== undefined) return newer(event, before.event)
-      return !full || (oldest !== null && newer(event, oldest.event))
+      return oldest === null || newer(event, oldest.event)
     })
   }
 
