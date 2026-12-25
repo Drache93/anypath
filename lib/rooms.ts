@@ -19,6 +19,9 @@ const SLOT = 64
 // keeps the same ones.
 export const RECORDS = 256
 export const EACH = 8
+// How many of ours get the same second: a relay's answer ends at a second, and
+// what's past it in that second couldn't be asked for.
+const TOGETHER = 20
 // How far ahead of our clock a record may be dated, in seconds: further, and
 // it couldn't be replaced for as long.
 export const AHEAD = 60 * 60
@@ -217,6 +220,11 @@ export default class Rooms extends EventEmitter {
     return new Map([...this._byKey].map(([key, room]) => [key, room.id]))
   }
 
+  // One of a room's records as signed, by the name it has outside, or null.
+  event(id: string, name: string): Event | null {
+    return this._rooms.get(id)?.records.get(name)?.event ?? null
+  }
+
   // Every record of a room as signed, for a path to pass on.
   events(id: string): Event[] {
     return [...(this._rooms.get(id)?.records.values() ?? [])].map((r) => r.event)
@@ -247,16 +255,29 @@ export default class Rooms extends EventEmitter {
     return true
   }
 
-  // Whether to ask for a record someone holds, by its name, date and id.
-  wants(id: string, name: string, at: number, eventId: string): boolean {
+  // Which records to ask for of those someone holds, each by its name, date
+  // and id.
+  wanted(id: string, held: [name: string, at: number, id: string][]): typeof held {
     const room = this._rooms.get(id)!
-    if (room.refused.has(eventId)) return false
-    const before = room.records.get(name)
-    if (at > this._latest(before !== undefined)) return false
-    if (before !== undefined) return newer({ created_at: at, id: eventId }, before.event)
-    if (room.records.size < this.most) return true
-    const oldest = this._oldest([...room.records.values()])
-    return oldest !== null && newer({ created_at: at, id: eventId }, oldest.event)
+    // In a full room, what a new one has to be newer than: looked for once.
+    const full = room.records.size >= this.most
+    const oldest = full ? this._replaceable(room) : null
+    return held.filter(([name, at, eventId]) => {
+      if (room.refused.has(eventId)) return false
+      const before = room.records.get(name)
+      if (at > this._latest(before !== undefined)) return false
+      const event = { created_at: at, id: eventId }
+      if (before !== undefined) return newer(event, before.event)
+      return !full || (oldest !== null && newer(event, oldest.event))
+    })
+  }
+
+  // The first to make way in a full room. One of yours too once you have as
+  // many as an author may, as the new one may be yours, from another device.
+  _replaceable(room: Room): Held | null {
+    const records = [...room.records.values()].filter((r) => !r.shared)
+    const mine = records.filter((r) => r.author === this.publicKey)
+    return mine.length >= this.each ? oldest(records) : this._oldest(records)
   }
 
   // Yours, dated again: something later that isn't a record sits in its
@@ -282,10 +303,20 @@ export default class Rooms extends EventEmitter {
     return this._seconds() + AHEAD + (replacing ? GRACE : 0)
   }
 
+  // The first second from `at` that isn't full of records.
+  _free(room: Room, at: number): number {
+    const dates = new Map<number, number>()
+    for (const held of room.records.values()) {
+      if (held.at >= at) dates.set(held.at, (dates.get(held.at) ?? 0) + 1)
+    }
+    while ((dates.get(at) ?? 0) >= TOGETHER) at++
+    return at
+  }
+
   _put(room: Room, name: string, data: Uint8Array, atLeast: number): void {
     const d = hide(room, name)
     const before = room.records.get(d)
-    const at = Math.max(this._seconds(), (before?.at ?? 0) + 1, atLeast)
+    const at = this._free(room, Math.max(this._seconds(), (before?.at ?? 0) + 1, atLeast))
     const inner = pure.finalizeEvent(
       {
         kind: KIND,

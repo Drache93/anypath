@@ -258,7 +258,11 @@ test('in a full room the oldest makes way, never yours or a shared one', (t) => 
     .filter((e) => !ana.events('home').some((h) => h.id === e.id))
   t.is(dropped.length, 3)
   const [d] = dropped
-  t.absent(ana.wants('home', d.tags[0][1], d.created_at, d.id), 'and is not asked for again')
+  t.alike(
+    ana.wanted('home', [[d.tags[0][1], d.created_at, d.id]]),
+    [],
+    'and is not asked for again'
+  )
 })
 
 test('one dated at the limit can be replaced at once', (t) => {
@@ -350,26 +354,31 @@ test('only the slots the app names are taken, from anyone', (t) => {
 })
 
 test('a room for thousands, when the app says so', (t) => {
-  const c = clock(NOW)
-  const large = { most: 5000, each: 5000, now: c.now }
-  const phone = new Rooms(ANA, large)
+  const phone = new Rooms(ANA, { most: 5000, each: 5000, now: () => NOW })
   phone.follow('notes', SECRET)
   for (let i = 0; i < RECORDS + 10; i++) phone.put('notes', 'note ' + i, b4a.from('x'))
   t.is(phone.records('notes').length, RECORDS + 10)
-  const again = new Rooms(ANA, { ...large, state: copy(phone), trusted: true })
-  again.follow('notes', SECRET)
-  t.is(again.records('notes').length, RECORDS + 10)
+  const dates = new Map<number, number>()
+  for (const { at } of phone.records('notes')) dates.set(at, (dates.get(at) ?? 0) + 1)
+  t.ok(Math.max(...dates.values()) <= 20, 'never many in one second, for relays that cap answers')
 })
 
-test('trusted state is still only what the room’s secret opens', (t) => {
+test('trusted state skips the signatures, and nothing else', (t) => {
   const ana = member(ANA)
   ana.put('home', 'profile', b4a.from('ana'))
+  ana.put('home', 'about', b4a.from('hi'))
   const state = copy(ana)
-  state.home.push({ ...state.home[0], content: 'junk' }, null, {})
-  const rooms = new Rooms(ANA, { now: () => NOW, state, trusted: true })
-  rooms.follow('home', SECRET)
-  t.is(rooms.records('home').length, 1)
+  const [profile, about] = state.home
+  profile.sig = '0'.repeat(128)
+  about.content = 'junk'
+  const slots = (trusted: boolean) => {
+    const rooms = new Rooms(ANA, { now: () => NOW, state: copy(state), trusted })
+    rooms.follow('home', SECRET)
+    return rooms.records('home').map((r) => r.slot)
+  }
+  t.alike(slots(false), [])
+  t.alike(slots(true), ['profile'])
   const late = new Rooms(ANA, { now: () => NOW, trusted: true })
   late.follow('home', SECRET)
-  t.is(late.take({ ...state.home[0], sig: '0'.repeat(128) }), null, 'what comes in is checked')
+  t.is(late.take(copy(profile)), null, 'what comes in is checked')
 })

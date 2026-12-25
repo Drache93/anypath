@@ -206,8 +206,8 @@ export default class RoomLinks {
   _onhave(link: Channel, list: unknown): void {
     if (!isList(list) || !list.every(isEntry)) return bad(link)
     const names: string[] = []
-    for (const [name, at, id] of list) {
-      if (!this.rooms.wants(link.id, name, at, id) || link.asked.get(name) === id) continue
+    for (const [name, , id] of this.rooms.wanted(link.id, list)) {
+      if (link.asked.get(name) === id) continue
       // Asked longest ago, and it never came.
       if (link.asked.size >= this.rooms.most * 2) link.asked.delete(link.asked.keys().next().value!)
       link.asked.set(name, id)
@@ -218,20 +218,19 @@ export default class RoomLinks {
 
   _onwant(link: Channel, names: unknown): void {
     if (!isList(names)) return bad(link)
-    const held = new Set(this.rooms.events(link.id).map((e) => e.tags[0][1]))
-    for (const name of names) if (held.has(name as string)) link.queue.add(name as string)
+    for (const name of names as string[]) {
+      if (this.rooms.event(link.id, name) !== null) link.queue.add(name)
+    }
     // Not now: while a message is read, the mux says there's always room.
     setTimeout(() => this._send(link), 0)
   }
 
   _send(link: Channel): void {
-    if (link.queue.size === 0) return
-    const events = new Map(this.rooms.events(link.id).map((e) => [e.tags[0][1], e]))
     for (const name of link.queue) {
       if (link.full || !link.proved) return
       link.queue.delete(name)
-      const event = events.get(name)
-      if (event === undefined || link.sent.get(name) === event.id) continue
+      const event = this.rooms.event(link.id, name)
+      if (event === null || link.sent.get(name) === event.id) continue
       link.sent.set(name, event.id)
       if (link.event.send(json(event)) === false) link.full = true
     }
