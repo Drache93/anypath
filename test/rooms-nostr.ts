@@ -630,12 +630,14 @@ test('two on one socket each get their own answers', async (t) => {
   const { relay, phone } = await full(c, 180)
   relay.most = 60
   const ana = await member(ANA, c, [relay])
+  ana.rooms.unfollow('home')
+  ana.rooms.follow('home', OTHER)
   ana.rooms.put('home', 'picture', cat, SHARED)
   await settle()
 
   const socket = relay.connect()
   const boyan = new Rooms(BOYAN, { now: c.now, shared: ['picture'] })
-  boyan.follow('home', SECRET)
+  boyan.follow('home', OTHER)
   const one = new RoomRelays(boyan, { now: c.now })
   const device = large(c, new FakeRelay('wss://away.test'))
   device.socket.destroy()
