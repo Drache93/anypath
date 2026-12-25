@@ -318,3 +318,36 @@ test('a channel opened again and again is turned down in the end', async (t) => 
   }
   t.ok(opened > 0 && opened < 10)
 })
+
+// One person's two devices, with room for `most`.
+function devices(most: number) {
+  return [0, 1].map(() => {
+    const rooms = new Rooms(b4a.alloc(32, 3), { now: clock(NOW).now, most, each: most })
+    rooms.follow('notes', SECRET)
+    return { rooms, links: new RoomLinks(rooms, () => SECRET) }
+  })
+}
+
+test('a room for thousands goes over a link, in several lists', async (t) => {
+  const [phone, mac] = devices(5000)
+  for (let i = 0; i < 600; i++) phone.rooms.put('notes', 'note ' + i, b4a.from('x'))
+  const [a, b] = await pair(t)
+  phone.links.add(a)
+  mac.links.add(b)
+  for (let i = 0; i < 100 && mac.rooms.records('notes').length < 600; i++) await settle()
+  t.is(mac.rooms.records('notes').length, 600)
+})
+
+test('a room full of your own takes your new ones from another device', async (t) => {
+  const [phone, mac] = devices(20)
+  for (let i = 0; i < 20; i++) phone.rooms.put('notes', 'note ' + i, b4a.from('x'))
+  for (const event of phone.rooms.events('notes')) mac.rooms.take(event)
+  const [a, b] = await pair(t)
+  phone.links.add(a)
+  mac.links.add(b)
+  await settle()
+  phone.rooms.put('notes', 'new', b4a.from('x'))
+  await settle()
+  t.ok(mac.rooms.get('notes', 'new'))
+  t.is(mac.rooms.records('notes').length, 20)
+})

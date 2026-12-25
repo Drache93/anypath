@@ -14,10 +14,14 @@ export const KIND = 30078
 // sealed and padded, the largest still fits a relay's frame.
 export const RECORD = 16 * 1024
 const SLOT = 64
-// Records kept per room, and per author in it: past either, the oldest goes,
-// as someone's old phone would, and everyone keeps the same ones.
+// Records kept per room, and per author in it, unless the app says otherwise:
+// past either, the oldest goes, as someone's old phone would, and everyone
+// keeps the same ones.
 export const RECORDS = 256
 export const EACH = 8
+// How many of ours get the same second: a relay's answer ends at a second, and
+// what's past it in that second couldn't be asked for.
+const TOGETHER = 20
 // How far ahead of our clock a record may be dated, in seconds: further, and
 // it couldn't be replaced for as long.
 export const AHEAD = 60 * 60
@@ -47,7 +51,7 @@ interface Room {
   names: Uint8Array
   // By `d` tag.
   records: Map<string, Held>
-  // Ids of events in slots we don't take, the latest `RECORDS` of them, so
+  // Ids of events in slots we don't take, the latest `most` of them, so
   // each link doesn't bring them again.
   refused: Set<string>
 }
@@ -82,6 +86,9 @@ export interface RoomsState {
 export default class Rooms extends EventEmitter {
   now: () => number
   publicKey: string
+  // Records kept in a room, and of each author in it.
+  most: number
+  each: number
 
   _author: Uint8Array
   _rooms: Map<string, Room>
@@ -91,18 +98,32 @@ export default class Rooms extends EventEmitter {
   _own: Set<string> | null
   // Saved records of rooms not followed yet.
   _state: Map<string, unknown[]>
+  _trusted: boolean
 
   // `author`: the Nostr secret key your records are signed with. `shared`:
   // the shared slots a room has. `own`: the slots each author may have of
-  // their own; any, if not given.
+  // their own; any, if not given. `most` and `each`: how many records a room
+  // and an author may have, the same for everyone in it. `trusted`: `state`
+  // is only ever what we wrote ourselves, so its signatures, checked when each
+  // record came, aren't again: a second or more on a phone for a thousand.
   constructor(
     author: Uint8Array,
-    opts: { shared?: string[]; own?: string[]; now?: () => number; state?: RoomsState } = {}
+    opts: {
+      shared?: string[]
+      own?: string[]
+      most?: number
+      each?: number
+      now?: () => number
+      state?: RoomsState
+      trusted?: boolean
+    } = {}
   ) {
     super()
 
     this.now = opts.now ?? Date.now
     this.publicKey = pure.getPublicKey(author)
+    this.most = opts.most ?? RECORDS
+    this.each = opts.each ?? EACH
 
     this._author = author
     this._shared = new Set(opts.shared)
@@ -110,6 +131,7 @@ export default class Rooms extends EventEmitter {
     this._rooms = new Map()
     this._byKey = new Map()
     this._state = new Map(Object.entries(opts.state ?? {}))
+    this._trusted = opts.trusted === true
   }
 
   toJSON(): RoomsState {
@@ -177,7 +199,7 @@ export default class Rooms extends EventEmitter {
   }
 
   // Put a record in a slot of yours, or a shared one, replacing what's there.
-  // Past `EACH` slots of yours, the oldest goes. Empty data takes one away:
+  // Past `each` slots of yours, the oldest goes. Empty data takes one away:
   // a record saying so stays, for the others.
   put(id: string, slot: string, data: Uint8Array, opts: { shared?: boolean } = {}): void {
     if (data.byteLength > RECORD) throw new Error('Record too big: ' + data.byteLength)
@@ -196,6 +218,11 @@ export default class Rooms extends EventEmitter {
   // Each room's key, for relays, with its id.
   keys(): Map<string, string> {
     return new Map([...this._byKey].map(([key, room]) => [key, room.id]))
+  }
+
+  // One of a room's records as signed, by the name it has outside, or null.
+  event(id: string, name: string): Event | null {
+    return this._rooms.get(id)?.records.get(name)?.event ?? null
   }
 
   // Every record of a room as signed, for a path to pass on.
@@ -218,26 +245,40 @@ export default class Rooms extends EventEmitter {
     if (event.created_at > this._latest(before !== undefined)) return false
     if (!this._takes(held)) {
       room.refused.add(event.id)
-      if (room.refused.size > RECORDS) room.refused.delete(room.refused.values().next().value!)
+      if (room.refused.size > this.most) room.refused.delete(room.refused.values().next().value!)
       return false
     }
     room.records.set(event.tags[0][1], held)
-    this._trim(room)
+    this._trim(room, held)
     if (room.records.get(event.tags[0][1]) !== held) return false
     this._keep(room, held, from)
     return true
   }
 
-  // Whether to ask for a record someone holds, by its name, date and id.
-  wants(id: string, name: string, at: number, eventId: string): boolean {
+  // Which records to ask for of those someone holds, each by its name, date
+  // and id.
+  wanted(id: string, held: [name: string, at: number, id: string][]): typeof held {
     const room = this._rooms.get(id)!
-    if (room.refused.has(eventId)) return false
-    const before = room.records.get(name)
-    if (at > this._latest(before !== undefined)) return false
-    if (before !== undefined) return newer({ created_at: at, id: eventId }, before.event)
-    if (room.records.size < RECORDS) return true
-    const oldest = this._oldest([...room.records.values()])
-    return oldest !== null && newer({ created_at: at, id: eventId }, oldest.event)
+    // In a full room, what a new one has to be newer than: looked for once.
+    // With nothing to make way it's asked for, and `take` decides.
+    const full = room.records.size >= this.most
+    const oldest = full ? this._replaceable(room) : null
+    return held.filter(([name, at, eventId]) => {
+      if (room.refused.has(eventId)) return false
+      const before = room.records.get(name)
+      if (at > this._latest(before !== undefined)) return false
+      const event = { created_at: at, id: eventId }
+      if (before !== undefined) return newer(event, before.event)
+      return oldest === null || newer(event, oldest.event)
+    })
+  }
+
+  // The first to make way in a full room. One of yours too once you have as
+  // many as an author may, as the new one may be yours, from another device.
+  _replaceable(room: Room): Held | null {
+    const records = [...room.records.values()].filter((r) => !r.shared)
+    const mine = records.filter((r) => r.author === this.publicKey)
+    return mine.length >= this.each ? oldest(records) : this._oldest(records)
   }
 
   // Yours, dated again: something later that isn't a record sits in its
@@ -263,10 +304,20 @@ export default class Rooms extends EventEmitter {
     return this._seconds() + AHEAD + (replacing ? GRACE : 0)
   }
 
+  // The first second from `at` that isn't full of records.
+  _free(room: Room, at: number): number {
+    const dates = new Map<number, number>()
+    for (const held of room.records.values()) {
+      if (held.at >= at) dates.set(held.at, (dates.get(held.at) ?? 0) + 1)
+    }
+    while ((dates.get(at) ?? 0) >= TOGETHER) at++
+    return at
+  }
+
   _put(room: Room, name: string, data: Uint8Array, atLeast: number): void {
     const d = hide(room, name)
     const before = room.records.get(d)
-    const at = Math.max(this._seconds(), (before?.at ?? 0) + 1, atLeast)
+    const at = this._free(room, Math.max(this._seconds(), (before?.at ?? 0) + 1, atLeast))
     const inner = pure.finalizeEvent(
       {
         kind: KIND,
@@ -297,7 +348,7 @@ export default class Rooms extends EventEmitter {
 
   _keep(room: Room, held: Held, from: unknown): void {
     room.records.set(held.event.tags[0][1], held)
-    this._trim(room)
+    this._trim(room, held)
     this.emit('event', room.id, held.event, from)
     this.emit('record', room.id, record(held))
     this.emit('change')
@@ -307,7 +358,7 @@ export default class Rooms extends EventEmitter {
   // signed again: nobody would take it.
   _load(room: Room, event: unknown): void {
     if (!isRecord(event) || event.pubkey !== room.publicKey) return
-    const held = open(room, event)
+    const held = open(room, event, this._trusted)
     if (held === null) return
     if (!this._takes(held)) return
     if (event.created_at <= this._latest(true)) {
@@ -317,18 +368,16 @@ export default class Rooms extends EventEmitter {
     }
   }
 
-  // Down to what's kept: each author's newest, then the room's, where yours
-  // and the shared ones stay.
-  _trim(room: Room): void {
-    const authors = new Map<string, Held[]>()
-    for (const held of room.records.values()) {
-      if (held.shared) continue
-      authors.set(held.author, [...(authors.get(held.author) ?? []), held])
+  // Down to what's kept once `added` is in: its author's newest, then the
+  // room's, where yours and the shared ones stay.
+  _trim(room: Room, added: Held): void {
+    if (!added.shared && room.records.size > this.each) {
+      const theirs = [...room.records.values()].filter(
+        (r) => !r.shared && r.author === added.author
+      )
+      if (theirs.length > this.each) this._drop(room, oldest(theirs))
     }
-    for (const theirs of authors.values()) {
-      if (theirs.length > EACH) this._drop(room, oldest(theirs))
-    }
-    if (room.records.size > RECORDS) this._drop(room, this._oldest([...room.records.values()]))
+    if (room.records.size > this.most) this._drop(room, this._oldest([...room.records.values()]))
   }
 
   _drop(room: Room, held: Held | null): void {
@@ -360,9 +409,10 @@ export function newer(
 }
 
 // A record's event, checked and opened: both signatures, and that the inner
-// one names this room, this slot and this date.
-function open(room: Room, event: Event): Held | null {
-  if (!pure.verifyEvent(plain(event))) return null
+// one names this room, this slot and this date. `trusted`: the signatures were
+// checked before.
+function open(room: Room, event: Event, trusted = false): Held | null {
+  if (!trusted && !pure.verifyEvent(plain(event))) return null
   let inner: any
   try {
     inner = JSON.parse(nip44.decrypt(event.content, room.seal))
@@ -376,7 +426,7 @@ function open(room: Room, event: Event): Held | null {
   const name = split(d[1])
   if (name === null || (!name.shared && !d[1].startsWith(inner.pubkey + ':'))) return null
   const data = bytes(inner.content)
-  if (data === null || !pure.verifyEvent(plain(inner))) return null
+  if (data === null || (!trusted && !pure.verifyEvent(plain(inner)))) return null
   const { slot, shared } = name
   return { slot, shared, data, author: inner.pubkey, at: inner.created_at, event: plain(event) }
 }

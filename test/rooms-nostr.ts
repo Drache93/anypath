@@ -314,3 +314,313 @@ test('a slow relay is waited for while it keeps sending', async (t) => {
   t.is(ana.records('home').length, 2)
   t.ok(paths.live())
 })
+
+const LARGE = { most: 5000, each: 5000 }
+
+function large(c: { now: () => number }, relay: FakeRelay, saved?: any) {
+  const rooms = new Rooms(ANA, { now: c.now, ...LARGE, state: saved?.rooms })
+  rooms.follow('notes', SECRET)
+  const paths = new RoomRelays(rooms, { now: c.now, state: saved?.relays })
+  const socket = relay.connect()
+  paths.attach(relay.url, socket)
+  return { rooms, paths, socket }
+}
+
+// A relay holding `count` notes, one every second unless `every` says.
+async function full(c: ReturnType<typeof clock>, count: number, every = 1000) {
+  const relay = new FakeRelay()
+  const phone = large(c, new FakeRelay('wss://other.test'))
+  for (let i = 0; i < count; i++) {
+    c.tick(every)
+    phone.rooms.put('notes', 'note ' + i, b4a.from('n' + i))
+  }
+  relay.events = phone.rooms.events('notes')
+  return { relay, phone }
+}
+
+async function read(device: { paths: RoomRelays }) {
+  for (let i = 0; i < 50 && !device.paths.live(); i++) await settle()
+}
+
+test('a relay that answers with only its newest is asked for the older ones', async (t) => {
+  const c = clock(NOW)
+  const { relay, phone } = await full(c, 180)
+  relay.most = 60
+  const next = large(c, relay)
+  await read(next)
+  t.is(next.rooms.records('notes').length, 180)
+  t.is(relay.frames('EVENT').length, 0, 'none is given back to it')
+  t.is(next.socket._subs.size, 1, 'only the one for what is new stays open')
+
+  c.tick(1000)
+  phone.rooms.put('notes', 'note 0', b4a.from('changed'))
+  relay.inject(phone.rooms.event('notes', phone.rooms.events('notes')[0].tags[0][1])!)
+  await settle()
+  t.is(b4a.toString(next.rooms.get('notes', 'note 0')!.data), 'changed')
+})
+
+test('many written at once are all found again', async (t) => {
+  const c = clock(NOW)
+  const { relay } = await full(c, 180, 0)
+  relay.most = 60
+  const next = large(c, relay)
+  await read(next)
+  t.is(next.rooms.records('notes').length, 180)
+})
+
+test('an old one passed on meanwhile does not hide those between', async (t) => {
+  const c = clock(NOW)
+  const { relay } = await full(c, 180)
+  relay.most = 60
+  const [oldest] = relay.events
+  const socket = relay.connect()
+  const onmessage = socket._onmessage
+  let first = true
+  socket._onmessage = function (msg: any[]) {
+    if (msg[0] === 'REQ' && first) {
+      first = false
+      this._push(['EVENT', msg[1], oldest])
+    }
+    onmessage.call(this, msg)
+  }
+  const rooms = new Rooms(ANA, { now: c.now, ...LARGE })
+  rooms.follow('notes', SECRET)
+  const paths = new RoomRelays(rooms, { now: c.now })
+  paths.attach(relay.url, socket)
+  await read({ paths })
+  t.is(rooms.records('notes').length, 180)
+})
+
+test('refused part of the way, it goes on from there', async (t) => {
+  const c = clock(NOW)
+  const { relay } = await full(c, 300)
+  relay.most = 60
+  const rooms = new Rooms(ANA, { now: c.now, ...LARGE })
+  rooms.follow('notes', SECRET)
+  const paths = new RoomRelays(rooms, { now: c.now })
+  const socket = relay.connect()
+  const onmessage = socket._onmessage
+  let left = 2
+  let asked = 0
+  socket._onmessage = function (msg: any[]) {
+    if (msg[0] === 'REQ') {
+      asked++
+      if (left-- <= 0) return this._push(['CLOSED', msg[1], 'rate-limited: slow down'])
+    }
+    onmessage.call(this, msg)
+  }
+  paths.attach(relay.url, socket)
+  await settle()
+  t.is(relay.frames('EVENT').length, 0, 'what it holds is not known yet')
+  for (let i = 0; i < 6 && rooms.records('notes').length < 300; i++) {
+    left = 2
+    c.tick(60_000)
+    paths.check()
+    await settle()
+  }
+  t.is(rooms.records('notes').length, 300)
+  t.ok(paths.live())
+  t.ok(asked < 14, 'without starting over: ' + asked)
+})
+
+test('a relay that ignores dates is not asked on and on', async (t) => {
+  const c = clock(NOW)
+  const { relay } = await full(c, 60)
+  const socket = relay.connect()
+  let asked = 0
+  socket._onmessage = ([type, id]: any[]) => {
+    if (type !== 'REQ') return
+    asked++
+    for (const event of relay.events) socket.raw(JSON.stringify(['EVENT', id, event]))
+    socket.raw(JSON.stringify(['EOSE', id]))
+  }
+  const rooms = new Rooms(ANA, { now: c.now, ...LARGE })
+  rooms.follow('notes', SECRET)
+  const paths = new RoomRelays(rooms, { now: c.now })
+  paths.attach(relay.url, socket)
+  await read({ paths })
+  t.is(rooms.records('notes').length, 60)
+  t.is(asked, 2)
+})
+
+test('kept between runs, a relay is asked only for what is recent', async (t) => {
+  const c = clock(NOW)
+  const { relay } = await full(c, 80)
+  const one = large(c, relay)
+  await read(one)
+  const saved = JSON.parse(JSON.stringify({ rooms: one.rooms, relays: one.paths }))
+  one.socket.destroy()
+  await settle()
+
+  const two = large(c, new FakeRelay('wss://not-yet.test'), saved)
+  t.is(two.paths.stored(two.rooms.events('notes')[0]), 1, 'known with no connection')
+  const again = large(c, relay, saved)
+  again.rooms.put('notes', 'new', b4a.from('x'))
+  await read(again)
+  t.ok('since' in (relay.frames('REQ')[0] as any[])[2])
+  t.is(relay.frames('EVENT').length, 1, 'only the new one goes')
+})
+
+test('a read cut short is made up for once it is back', async (t) => {
+  const c = clock(NOW)
+  const { relay, phone } = await full(c, 60)
+  relay.most = 60
+  const next = large(c, relay)
+  await read(next)
+  next.socket.destroy()
+  await settle()
+
+  for (let i = 0; i < 200; i++) {
+    c.tick(1000)
+    phone.rooms.put('notes', 'later ' + i, b4a.from('x'))
+  }
+  relay.events = phone.rooms.events('notes')
+  const cut = relay.connect()
+  const onmessage = cut._onmessage
+  let asked = 0
+  cut._onmessage = function (msg: any[]) {
+    if (msg[0] !== 'REQ' || ++asked === 1) onmessage.call(this, msg)
+  }
+  next.paths.attach(relay.url, cut)
+  await settle()
+  t.ok(next.rooms.records('notes').length < 260)
+  cut.destroy()
+  await settle()
+
+  next.paths.attach(relay.url, relay.connect())
+  await read(next)
+  t.is(next.rooms.records('notes').length, 260)
+})
+
+test('older ones another device gave late are found below those we have', async (t) => {
+  const c = clock(NOW)
+  const { relay, phone } = await full(c, 100)
+  const late = relay.events
+  const { relay: recent } = await full(c, 0)
+  const mac = large(c, recent)
+  for (let i = 0; i < 70; i++) {
+    c.tick(1000)
+    mac.rooms.put('notes', 'mac ' + i, b4a.from('x'))
+  }
+  relay.events = mac.rooms.events('notes')
+  relay.most = 60
+  const next = large(c, relay)
+  await read(next)
+  next.socket.destroy()
+  await settle()
+
+  relay.events = [...late, ...relay.events]
+  t.is(phone.rooms.records('notes').length, 100)
+  next.paths.attach(relay.url, relay.connect())
+  await read(next)
+  t.is(next.rooms.records('notes').length, 170)
+})
+
+test('a page closed once it was sent is read again, and those after it', async (t) => {
+  const c = clock(NOW)
+  const { relay } = await full(c, 300)
+  relay.most = 60
+  const rooms = new Rooms(ANA, { now: c.now, ...LARGE })
+  rooms.follow('notes', SECRET)
+  const paths = new RoomRelays(rooms, { now: c.now })
+  const socket = relay.connect()
+  const push = socket._push
+  let ends = 0
+  socket._push = function (msg: any) {
+    push.call(this, msg[0] === 'EOSE' && ++ends === 2 ? ['CLOSED', msg[1], 'error: timeout'] : msg)
+  }
+  paths.attach(relay.url, socket)
+  await read({ paths })
+  c.tick(60_000)
+  paths.check()
+  await settle()
+  await read({ paths })
+  t.is(rooms.records('notes').length, 300)
+})
+
+test('a page no relay serves holds back only its own room', async (t) => {
+  const c = clock(NOW)
+  const { relay } = await full(c, 80)
+  relay.most = 60
+  const rooms = new Rooms(ANA, { now: c.now, ...LARGE })
+  rooms.follow('notes', SECRET)
+  rooms.follow('other', OTHER)
+  const paths = new RoomRelays(rooms, { now: c.now })
+  const socket = relay.connect()
+  const onmessage = socket._onmessage
+  socket._onmessage = function (msg: any[]) {
+    if (msg[0] === 'REQ' && msg[2].until !== undefined) {
+      return this._push(['CLOSED', msg[1], 'unsupported: until'])
+    }
+    onmessage.call(this, msg)
+  }
+  rooms.put('other', 'before', b4a.from('x'))
+  paths.attach(relay.url, socket)
+  await settle()
+  t.ok(paths.live())
+  rooms.put('other', 'after', b4a.from('x'))
+  rooms.put('notes', 'new', b4a.from('x'))
+  await settle()
+  t.is(relay.frames('EVENT').length, 3)
+})
+
+test('with the records it held gone, or a room new, everything is asked for', async (t) => {
+  const c = clock(NOW)
+  const { relay } = await full(c, 80)
+  const one = large(c, relay)
+  await read(one)
+  const relays = JSON.parse(JSON.stringify(one.paths))
+  const saved = JSON.parse(JSON.stringify(one.rooms))
+  one.socket.destroy()
+  await settle()
+  c.tick(3 * DAY)
+
+  const lost = large(c, relay, { rooms: {}, relays })
+  await read(lost)
+  t.is(lost.rooms.records('notes').length, 80)
+  lost.socket.destroy()
+  await settle()
+
+  const rooms = new Rooms(ANA, { now: c.now, ...LARGE, state: saved })
+  rooms.follow('notes', SECRET)
+  rooms.follow('other', OTHER)
+  const paths = new RoomRelays(rooms, { now: c.now, state: relays })
+  const socket = relay.connect()
+  paths.attach(relay.url, socket)
+  await read({ paths })
+  t.absent(socket.received.some((f: any[]) => f[0] === 'REQ' && f[2].since !== undefined))
+})
+
+test('a relay that closes what it answered is not read over and over', async (t) => {
+  const c = clock(NOW)
+  const { relay } = await full(c, 180)
+  relay.most = 60
+  const rooms = new Rooms(ANA, { now: c.now, ...LARGE })
+  rooms.follow('notes', SECRET)
+  const paths = new RoomRelays(rooms, { now: c.now })
+  const socket = relay.connect()
+  const push = socket._push
+  let asked = 0
+  socket._push = function (msg: any) {
+    push.call(this, msg)
+    if (msg[0] === 'EOSE') push.call(this, ['CLOSED', msg[1], 'error: idle'])
+  }
+  const onmessage = socket._onmessage
+  socket._onmessage = function (msg: any[]) {
+    if (msg[0] === 'REQ' && msg[2].since === undefined) asked++
+    onmessage.call(this, msg)
+  }
+  paths.attach(relay.url, socket)
+  for (let i = 0; i < 5; i++) await settle()
+  const once = asked
+  for (let i = 0; i < 3; i++) {
+    c.tick(60_000)
+    paths.check()
+    await settle()
+  }
+  t.is(rooms.records('notes').length, 180)
+  t.is(asked, once, 'read in full once')
+  rooms.put('notes', 'new', b4a.from('x'))
+  await settle()
+  t.is(relay.frames('EVENT').length, 1)
+})

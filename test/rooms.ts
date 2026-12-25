@@ -258,7 +258,11 @@ test('in a full room the oldest makes way, never yours or a shared one', (t) => 
     .filter((e) => !ana.events('home').some((h) => h.id === e.id))
   t.is(dropped.length, 3)
   const [d] = dropped
-  t.absent(ana.wants('home', d.tags[0][1], d.created_at, d.id), 'and is not asked for again')
+  t.alike(
+    ana.wanted('home', [[d.tags[0][1], d.created_at, d.id]]),
+    [],
+    'and is not asked for again'
+  )
 })
 
 test('one dated at the limit can be replaced at once', (t) => {
@@ -347,4 +351,51 @@ test('only the slots the app names are taken, from anyone', (t) => {
       .sort(),
     ['card', 'picture']
   )
+})
+
+test('a room for thousands, when the app says so', (t) => {
+  const phone = new Rooms(ANA, { most: 5000, each: 5000, now: () => NOW })
+  phone.follow('notes', SECRET)
+  for (let i = 0; i < RECORDS + 10; i++) phone.put('notes', 'note ' + i, b4a.from('x'))
+  t.is(phone.records('notes').length, RECORDS + 10)
+  const dates = new Map<number, number>()
+  for (const { at } of phone.records('notes')) dates.set(at, (dates.get(at) ?? 0) + 1)
+  t.ok(Math.max(...dates.values()) <= 20, 'never many in one second, for relays that cap answers')
+})
+
+test('trusted state skips the signatures, and nothing else', (t) => {
+  const ana = member(ANA)
+  ana.put('home', 'profile', b4a.from('ana'))
+  ana.put('home', 'about', b4a.from('hi'))
+  const state = copy(ana)
+  const [profile, about] = state.home
+  profile.sig = '0'.repeat(128)
+  about.content = 'junk'
+  const slots = (trusted: boolean) => {
+    const rooms = new Rooms(ANA, { now: () => NOW, state: copy(state), trusted })
+    rooms.follow('home', SECRET)
+    return rooms.records('home').map((r) => r.slot)
+  }
+  t.alike(slots(false), [])
+  t.alike(slots(true), ['profile'])
+  const late = new Rooms(ANA, { now: () => NOW, trusted: true })
+  late.follow('home', SECRET)
+  t.is(late.take(copy(profile)), null, 'what comes in is checked')
+})
+
+test('a full room with nothing to make way still asks for a new one of yours', (t) => {
+  const c = clock(NOW)
+  const opts = { now: c.now, shared: ['picture'], most: 20, each: 20 }
+  const phone = new Rooms(ANA, opts)
+  phone.follow('notes', SECRET)
+  phone.put('notes', 'picture', b4a.from('x'), { shared: true })
+  for (let i = 0; i < 19; i++) phone.put('notes', 'note ' + i, b4a.from('x'))
+  const mac = new Rooms(ANA, { ...opts, state: JSON.parse(JSON.stringify(phone)) })
+  mac.follow('notes', SECRET)
+  c.tick(1000)
+  phone.put('notes', 'new', b4a.from('x'))
+  const event = phone.events('notes').at(-1)!
+  const held: [string, number, string][] = [[event.tags[0][1], event.created_at, event.id]]
+  t.alike(mac.wanted('notes', held), held)
+  t.ok(mac.take(event))
 })

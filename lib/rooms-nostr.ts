@@ -14,6 +14,9 @@ const MAX_FRAME = 65536
 const DAY = 24 * 60 * 60
 // How long a relay has to answer before we go on without it, in seconds.
 const ANSWER = 30
+// A relay may answer with only its newest, however many it holds, and say
+// that's all. An answer this long may be cut off, so older ones are asked for.
+const LONG = 50
 // A relay saying one of these won't take the event however often it's asked.
 const FINAL = ['invalid:', 'blocked:', 'pow:', 'restricted:', 'replaced:']
 
@@ -26,10 +29,27 @@ interface Known {
   refused: Set<string>
 }
 
+// Which relays hold what, for `RoomRelays` to go on from: when each was last
+// asked for everything, of which rooms by their keys, and the ids of ours it
+// holds.
+export interface RelaysState {
+  [url: string]: { full: number | null; rooms: string[]; has: string[] }
+}
+
 interface Sub {
   key: string
   state: 'asked' | 'served' | 'closed'
   at: number
+  // How many answers came before this one, and the latest date it asks for:
+  // the first, with no end, stays open for what's new.
+  page: number
+  until: number
+  // What it asks from, in seconds; null for everything.
+  since: number | null
+  // The dates of what it brought so far.
+  dates: number[]
+  // Answered in full before: closed since, only what's new is missing.
+  read: boolean
 }
 
 interface Relay {
@@ -74,7 +94,9 @@ export default class RoomRelays extends EventEmitter {
   _auth: Uint8Array
   _subs: number
 
-  constructor(rooms: Rooms, opts: { now?: () => number } = {}) {
+  // `state`: what `toJSON` gave last run. Without it every relay is asked for
+  // everything at each start.
+  constructor(rooms: Rooms, opts: { now?: () => number; state?: RelaysState } = {}) {
     super()
 
     this.rooms = rooms
@@ -84,11 +106,41 @@ export default class RoomRelays extends EventEmitter {
     this._known = new Map()
     this._auth = pure.generateSecretKey()
     this._subs = 0
+    this._restore(opts.state ?? {})
 
     rooms.on('rooms', () => this._ask())
     rooms.on('event', (id: unknown, event: unknown) => {
       for (const relay of this._relays.values()) if (relay.on) this._give(relay, event as Event)
     })
+  }
+
+  // To save together with the rooms' own `toJSON`.
+  toJSON(): RelaysState {
+    const ours = new Set(this._events().map((e) => e.id))
+    const rooms = [...this.rooms.keys().keys()]
+    return Object.fromEntries(
+      [...this._known].map(([url, { full, has }]) => [
+        url,
+        { full, rooms, has: [...has.values()].filter((id) => ours.has(id)) }
+      ])
+    )
+  }
+
+  // Where a record it held is gone from here, or a room is new, everything is
+  // asked for again.
+  _restore(state: RelaysState): void {
+    const events = this._events()
+    const keys = [...this.rooms.keys().keys()]
+    for (const [url, { full, rooms, has }] of Object.entries(state)) {
+      const ids = new Set(has)
+      const held = events.filter((e) => ids.has(e.id)).map((e) => [keyOf(e), e.id] as const)
+      const whole = held.length === ids.size && keys.every((key) => rooms.includes(key))
+      this._known.set(url, { full: whole ? full : null, has: new Map(held), refused: new Set() })
+    }
+  }
+
+  _events(): Event[] {
+    return this.rooms.followed().flatMap((id) => this.rooms.events(id))
   }
 
   attach(url: string, socket: Socket): void {
@@ -134,9 +186,11 @@ export default class RoomRelays extends EventEmitter {
     this.emit('update')
   }
 
+  // Whether a relay is read, and tells us what's new.
   live(): boolean {
-    for (const relay of this._relays.values()) if (relay.on) return true
-    return false
+    return [...this._relays.values()].some(
+      (relay) => relay.on && [...relay.subs.values()].some((sub) => sub.state === 'served')
+    )
   }
 
   // How many relays are known to hold this event.
@@ -149,7 +203,11 @@ export default class RoomRelays extends EventEmitter {
   check(): void {
     const now = this._seconds()
     for (const relay of this._relays.values()) {
-      if (relay.on && this._stale(relay)) {
+      // One still being read goes on from where it was refused.
+      const reading =
+        this._known.get(relay.url)!.full === null &&
+        [...relay.subs.values()].some((sub) => sub.state === 'closed')
+      if (relay.on && this._stale(relay) && !reading) {
         this._subscribe(relay)
         continue
       }
@@ -157,7 +215,7 @@ export default class RoomRelays extends EventEmitter {
         for (const [id, sub] of [...relay.subs]) {
           if (sub.state === 'closed') {
             relay.subs.delete(id)
-            this._request(relay, sub.key)
+            this._request(relay, sub.key, sub.read ? { since: now - DAY, read: true } : sub)
           } else if (sub.state === 'asked' && now - sub.at >= ANSWER) {
             // It never answered: the other rooms don't wait for it.
             relay.socket.write(JSON.stringify(['CLOSE', id]))
@@ -207,14 +265,20 @@ export default class RoomRelays extends EventEmitter {
       known.has.clear()
       known.refused.clear()
     }
-    for (const key of this.rooms.keys().keys()) this._request(relay, key)
+    for (const key of this.rooms.keys().keys()) this._request(relay, key, { since: relay.since })
   }
 
-  _request(relay: Relay, key: string): void {
+  _request(
+    relay: Relay,
+    key: string,
+    { since, page = 0, until = Infinity, read = false }: Partial<Sub> & Pick<Sub, 'since'>
+  ): void {
     const id = 'rooms-' + ++this._subs
     const filter: Record<string, unknown> = { kinds: [KIND], authors: [key] }
-    if (relay.since !== null) filter.since = relay.since
-    relay.subs.set(id, { key, state: 'asked', at: this._seconds() })
+    if (since !== null) filter.since = since
+    if (until !== Infinity) filter.until = until
+    const at = this._seconds()
+    relay.subs.set(id, { key, state: 'asked', at, page, until, since, dates: [], read })
     relay.socket.write(JSON.stringify(['REQ', id, filter]))
   }
 
@@ -234,11 +298,12 @@ export default class RoomRelays extends EventEmitter {
     const reason = typeof c === 'string' ? c : ''
     if (type === 'AUTH' && typeof a === 'string') this._answerAuth(relay, a)
     else if (type === 'OK' && typeof a === 'string') this._ok(relay, a, b === true, reason)
-    else if (type === 'EOSE' && relay.subs.has(a)) this._answered(relay, a, 'served')
+    else if (type === 'EOSE' && relay.subs.has(a)) this._served(relay, a)
     else if (type === 'CLOSED' && relay.subs.has(a)) this._closed(relay, a, b)
     else if (type === 'EVENT' && relay.subs.has(a)) {
       // Still sending, however slowly: the other rooms wait behind this one.
       for (const sub of relay.subs.values()) sub.at = this._seconds()
+      this._read(relay.subs.get(a)!, b)
       this._event(relay, b)
     }
   }
@@ -298,19 +363,70 @@ export default class RoomRelays extends EventEmitter {
     this._subscribe(relay)
   }
 
+  // One of the records asked for. A relay that ignores `until` brings what's
+  // later, which leads nowhere.
+  _read(sub: Sub, event: unknown): void {
+    if (sub.state !== 'asked' || !isRecord(event) || event.created_at > sub.until) return
+    sub.dates.push(event.created_at)
+  }
+
+  // One answer is in: ask for what's older, if there may be more.
+  _served(relay: Relay, id: string): void {
+    const sub = relay.subs.get(id)!
+    if (sub.state !== 'asked') return
+    if (sub.page > 0) {
+      relay.socket.write(JSON.stringify(['CLOSE', id]))
+      relay.subs.delete(id)
+    }
+    const until = this._older(sub)
+    sub.dates = []
+    if (until !== null) {
+      this._request(relay, sub.key, { since: sub.since, page: sub.page + 1, until })
+    }
+    sub.state = 'served'
+    sub.read = true
+    this._settle(relay)
+  }
+
+  // The date to go on from, or null when that was all, or all there's room for.
+  // Records come newest first, but for one that's passed on just then and may
+  // be of any date: so not the oldest date, but one a little before the end.
+  // Holding a whole page already says nothing of what's older: a read cut
+  // short, or another device's late ones, leave gaps below it.
+  _older({ page, until, dates }: Sub): number | null {
+    // Not `a < b || c > (d)`: Bare reads that as a call with type arguments.
+    const pages = (this.rooms.most / LONG) * 2
+    if (dates.length < LONG || page > pages) return null
+    dates.sort((a, b) => b - a)
+    const near = dates[Math.floor(dates.length * 0.9)]
+    const next = near < until ? near : dates[dates.length - 1]
+    // From that second again, as some of it may be missing, unless that's all
+    // there was.
+    return next === until ? until - 1 : next
+  }
+
   // Once every room is answered for, what we hold and it doesn't goes to it.
   // One it closed is asked for again at the next check.
   _answered(relay: Relay, id: string, state: 'served' | 'closed'): void {
     relay.subs.get(id)!.state = state
-    const states = [...relay.subs.values()].map((sub) => sub.state)
-    const on = !states.includes('asked') && states.includes('served')
-    if (on && !states.includes('closed') && relay.since === null) {
+    this._settle(relay)
+  }
+
+  _settle(relay: Relay): void {
+    const subs = [...relay.subs.values()]
+    const on = subs.every((sub) => sub.state !== 'asked') && subs.some((sub) => sub.read)
+    if (on && subs.every((sub) => sub.read) && relay.since === null) {
       this._known.get(relay.url)!.full = this._seconds()
       relay.since = this._seconds() - DAY
     }
     relay.on = on
     if (on) {
-      for (const room of this.rooms.followed()) {
+      // Refused part of the way, what it holds of a room isn't known yet.
+      const partly = new Set(
+        subs.filter((s) => s.page > 0 && s.state === 'closed').map((s) => s.key)
+      )
+      for (const [key, room] of this.rooms.keys()) {
+        if (partly.has(key)) continue
         for (const event of this.rooms.events(room)) this._give(relay, event)
       }
     }
