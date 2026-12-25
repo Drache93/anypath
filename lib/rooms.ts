@@ -99,6 +99,7 @@ export default class Rooms extends EventEmitter {
   // Saved records of rooms not followed yet.
   _state: Map<string, unknown[]>
   _trusted: boolean
+  _steady: boolean
 
   // `author`: the Nostr secret key your records are signed with. `shared`:
   // the shared slots a room has. `own`: the slots each author may have of
@@ -106,6 +107,10 @@ export default class Rooms extends EventEmitter {
   // and an author may have, the same for everyone in it. `trusted`: `state`
   // is only ever what we wrote ourselves, so its signatures, checked when each
   // record came, aren't again: a second or more on a phone for a thousand.
+  // `steady`: what you saved keeps its date whatever the clock says now, for
+  // a room where losing a change is worse than one waiting. Else one dated
+  // ahead is signed again at the next start, so others take it; with a clock
+  // that's behind then, an older copy elsewhere would be the newer.
   constructor(
     author: Uint8Array,
     opts: {
@@ -116,6 +121,7 @@ export default class Rooms extends EventEmitter {
       now?: () => number
       state?: RoomsState
       trusted?: boolean
+      steady?: boolean
     } = {}
   ) {
     super()
@@ -132,6 +138,7 @@ export default class Rooms extends EventEmitter {
     this._byKey = new Map()
     this._state = new Map(Object.entries(opts.state ?? {}))
     this._trusted = opts.trusted === true
+    this._steady = opts.steady === true
   }
 
   toJSON(): RoomsState {
@@ -355,15 +362,16 @@ export default class Rooms extends EventEmitter {
   }
 
   // One saved. Yours, dated ahead because the clock was wrong then, is
-  // signed again: nobody would take it.
+  // signed again, as nobody would take it, unless dates here are steady.
   _load(room: Room, event: unknown): void {
     if (!isRecord(event) || event.pubkey !== room.publicKey) return
     const held = open(room, event, this._trusted)
     if (held === null) return
     if (!this._takes(held)) return
-    if (event.created_at <= this._latest(true)) {
+    const mine = held.author === this.publicKey
+    if (event.created_at <= this._latest(true) || (mine && this._steady)) {
       room.records.set(event.tags[0][1], held)
-    } else if (held.author === this.publicKey) {
+    } else if (mine) {
       this._put(room, nameOf(held), held.data, 0)
     }
   }

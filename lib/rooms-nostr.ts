@@ -27,6 +27,8 @@ interface Known {
   // By room key and `d` tag, the id it holds.
   has: Map<string, string>
   refused: Set<string>
+  // Why it last refused to give or take one, until it does.
+  refusal: string | null
 }
 
 // Which relays hold what, for `RoomRelays` to go on from: when each was last
@@ -92,6 +94,9 @@ export default class RoomRelays extends EventEmitter {
   _known: Map<string, Known>
   // A one-off key for relay auth.
   _auth: Uint8Array
+  // What our subscriptions are called: others may use the same socket, and a
+  // relay has one of each name on it.
+  _name: string
   _subs: number
 
   // `state`: what `toJSON` gave last run. Without it every relay is asked for
@@ -105,6 +110,7 @@ export default class RoomRelays extends EventEmitter {
     this._relays = new Map()
     this._known = new Map()
     this._auth = pure.generateSecretKey()
+    this._name = 'rooms-' + b4a.toString(pure.generateSecretKey().subarray(0, 6), 'hex') + '-'
     this._subs = 0
     this._restore(opts.state ?? {})
 
@@ -135,7 +141,12 @@ export default class RoomRelays extends EventEmitter {
       const ids = new Set(has)
       const held = events.filter((e) => ids.has(e.id)).map((e) => [keyOf(e), e.id] as const)
       const whole = held.length === ids.size && keys.every((key) => rooms.includes(key))
-      this._known.set(url, { full: whole ? full : null, has: new Map(held), refused: new Set() })
+      this._known.set(url, {
+        full: whole ? full : null,
+        has: new Map(held),
+        refused: new Set(),
+        refusal: null
+      })
     }
   }
 
@@ -171,7 +182,7 @@ export default class RoomRelays extends EventEmitter {
 
     this._relays.set(url, relay)
     if (!this._known.has(url)) {
-      this._known.set(url, { full: null, has: new Map(), refused: new Set() })
+      this._known.set(url, { full: null, has: new Map(), refused: new Set(), refusal: null })
     }
     this._subscribe(relay)
     this.emit('update')
@@ -198,6 +209,12 @@ export default class RoomRelays extends EventEmitter {
     let count = 0
     for (const { has } of this._known.values()) if (has.get(keyOf(event)) === event.id) count++
     return count
+  }
+
+  // What a relay said when it wouldn't give or take a record, or null while
+  // it does.
+  refusal(url: string): string | null {
+    return this._known.get(url)?.refusal ?? null
   }
 
   check(): void {
@@ -273,7 +290,7 @@ export default class RoomRelays extends EventEmitter {
     key: string,
     { since, page = 0, until = Infinity, read = false }: Partial<Sub> & Pick<Sub, 'since'>
   ): void {
-    const id = 'rooms-' + ++this._subs
+    const id = this._name + ++this._subs
     const filter: Record<string, unknown> = { kinds: [KIND], authors: [key] }
     if (since !== null) filter.since = since
     if (until !== Infinity) filter.until = until
@@ -318,6 +335,10 @@ export default class RoomRelays extends EventEmitter {
     if (id === relay.authId) {
       relay.authId = null
       relay.authed = ok
+      if (!ok) {
+        this._known.get(relay.url)!.refusal = reason
+        this.emit('update')
+      }
       if (ok && relay.unauthed) this._again(relay)
       return
     }
@@ -327,11 +348,14 @@ export default class RoomRelays extends EventEmitter {
     const known = this._known.get(relay.url)!
     if (ok || reason.startsWith('duplicate:')) {
       known.has.set(key, id)
+      known.refusal = null
       this.emit('update')
     } else if (reason.startsWith('auth-required:')) {
       return this._needsAuth(relay)
     } else if (FINAL.some((prefix) => reason.startsWith(prefix))) {
       known.refused.add(id)
+      known.refusal = reason
+      this.emit('update')
     } else {
       // Rate limited, or trouble of its own: later, unless a newer one is
       // waiting to go in its place.
@@ -343,6 +367,7 @@ export default class RoomRelays extends EventEmitter {
   }
 
   _closed(relay: Relay, id: string, reason: unknown): void {
+    if (typeof reason === 'string') this._known.get(relay.url)!.refusal = reason
     if (typeof reason === 'string' && reason.startsWith('auth-required:')) {
       relay.subs.get(id)!.state = 'closed'
       relay.on = false
@@ -374,6 +399,8 @@ export default class RoomRelays extends EventEmitter {
   _served(relay: Relay, id: string): void {
     const sub = relay.subs.get(id)!
     if (sub.state !== 'asked') return
+    const known = this._known.get(relay.url)!
+    if (known.refused.size === 0) known.refusal = null
     if (sub.page > 0) {
       relay.socket.write(JSON.stringify(['CLOSE', id]))
       relay.subs.delete(id)
