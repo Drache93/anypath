@@ -972,3 +972,122 @@ test('all of a log comes at once, not one entry after another', async (t) => {
   t.pass()
   hangUp()
 })
+
+// A follower of `mine` with its own cores, given only some of its blocks.
+function behind(mine: { key: string; encryption: string }, blocks: any[], opts = {}) {
+  const cores = new Map<string, FakeCore>()
+  const c = new LogCarrier(new FakeStore('c', cores), b4a.alloc(32, 'c'), {
+    answer: 10,
+    timeout: 20,
+    ...opts
+  })
+  const log = new FakeCore(b4a.from(mine.key, 'hex'))
+  log.blocks = blocks
+  cores.set(mine.key, log)
+  c.follow('a', { logs: [mine], devices: ['aa'] })
+  const got: string[] = []
+  c.on('message', (m) => got.push((m as Incoming).text))
+  return { c, log, got }
+}
+
+// A log of three messages, the first two cleared by its writer.
+async function cleared(now: any) {
+  const { a, b, cores } = fakes({ now })
+  const { mineA } = await pair(a, b)
+  a.send(fake('b'), { text: 'one' })
+  a.send(fake('b'), { text: 'two' })
+  await until(() => a.toJSON().answered.b === 2)
+  const old = core(cores, mineA.key).blocks.slice(0, 2)
+  now.at = NOON
+  await a.trim('b', NOON)
+  a.send(fake('b'), { text: 'three' })
+  await until(() => core(cores, mineA.key).length === 4)
+  await Promise.all([a.close(), b.close()])
+  return { mine: mineA, old, rest: core(cores, mineA.key).blocks.slice(2) }
+}
+
+function peer(from: number, to: number) {
+  return { remoteContiguousLength: 0, remoteBitfield: { get: (i: number) => i >= from && i < to } }
+}
+
+test('a cleared entry is waited for while someone may have it', async (t) => {
+  const { mine, old, rest } = await cleared(clock())
+  const { c, log, got } = behind(mine, [null, null, ...rest])
+  await soon()
+  t.alike(got, [], 'nobody connected to say')
+  log.peers = [peer(2, 4), peer(0, 4)]
+  await soon()
+  t.alike(got, [], 'one of them has it')
+  log.blocks = [...old, ...rest]
+  await soon()
+  t.alike(got, ['one', 'two', 'three'])
+  await c.close()
+})
+
+test('past a cleared entry, those already here are read', async (t) => {
+  const { mine, old, rest } = await cleared(clock())
+  const { c, log, got } = behind(mine, [null, old[1], ...rest])
+  log.peers = [peer(2, 4)]
+  let updates = 0
+  c.on('update', () => updates++)
+  await until(() => got.length === 2)
+  t.alike(got, ['two', 'three'])
+  t.ok(updates > 0, 'the app is told to save')
+  await c.close()
+})
+
+test('a trim cut off before it cleared is finished by the next', async (t) => {
+  const { mine, old, rest } = await cleared(clock())
+  const cores = new Map<string, FakeCore>()
+  const a = new LogCarrier(new FakeStore('a', cores), b4a.alloc(32, 'a'), { now: () => NOON })
+  a.follow('b', { logs: [], devices: ['bb'] })
+  const log = core(cores, (await a.mine('b')).key)
+  t.is((await a.mine('b')).key, mine.key)
+  log.blocks = [...old, ...rest]
+  await a.trim('b', NOON)
+  t.alike(
+    log.blocks.map((b) => b !== null),
+    [false, false, true, true]
+  )
+  await a.close()
+})
+
+test('a trim while the conversation ends or the carrier closes says nothing', async (t) => {
+  const now = clock()
+  const a = await device(t, 'a', { now })
+  const b = await device(t, 'b', { now })
+  await meet(a, b)
+  const hangUp = await connect(a, b)
+  a.carrier.send(to('b'), { text: 'one' })
+  await until(() => a.carrier.toJSON().answered.b === 1)
+  const trims = [a.carrier.trim('b', NOON), b.carrier.trim('a', NOON)]
+  a.carrier.unfollow('b', { purge: true })
+  b.carrier.close()
+  await Promise.all(trims)
+  t.pass()
+  hangUp()
+})
+
+test('past a long run of cleared entries, nothing kept is missed', async (t) => {
+  const now = clock()
+  const a = await device(t, 'a', { now })
+  const b = await device(t, 'b', { now, timeout: 100 })
+  a.carrier.follow('b', { logs: [], devices: [b.key] })
+  const mine = await a.carrier.mine('b')
+  for (let i = 0; i < 9000; i++) a.carrier.send(to('b'), { text: 'old' })
+  await until(() => own(a.carrier, 'b').length === 9000)
+  // As if read by a device of theirs that's gone since.
+  a.carrier._delivered('b', 9000)
+  now.at = NOON
+  await a.carrier.trim('b', NOON)
+  a.carrier.send(to('b'), { text: 'new' })
+  a.carrier.send(to('b'), { text: 'newer' })
+
+  b.carrier.follow('a', { logs: [mine], devices: [a.key] })
+  const got: string[] = []
+  b.carrier.on('message', (m) => got.push((m as Incoming).text))
+  const hangUp = await connect(a, b)
+  await until(() => got.length === 2)
+  t.alike(got, ['new', 'newer'])
+  hangUp()
+})

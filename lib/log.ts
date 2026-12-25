@@ -16,6 +16,8 @@ export interface Core extends EventEmitter {
   readonly length: number
   readonly byteLength: number
   readonly contiguousLength: number
+  // Whoever replicates it now, and which blocks each has.
+  readonly peers: Holder[]
   ready(): Promise<void>
   append(block: Uint8Array): Promise<{ length: number }>
   // With `wait` false, null when the block isn't here.
@@ -25,6 +27,11 @@ export interface Core extends EventEmitter {
   replicate(stream: unknown): unknown
   purge(): Promise<void>
   close(): Promise<void>
+}
+
+export interface Holder {
+  readonly remoteContiguousLength: number
+  readonly remoteBitfield: { get(index: number): boolean }
 }
 
 // A log, as the others need it to follow: its key and the key its blocks
@@ -117,6 +124,8 @@ interface Reader {
   held: number
   // What's asked of the others, from where it's read to.
   download: { destroy(): void } | null
+  // Before this, all was cleared here this run.
+  trimmed: number
 }
 
 interface Conversation {
@@ -153,6 +162,9 @@ const MAX = 4096
 // How long a block here already waits to hear how it came, in ms: it can
 // be read just before its download is said.
 const TOLD = 1_000
+
+// How much of a log Hypercore says at once which blocks it has.
+const PART = 4096
 
 // The most logs in one conversation: devices of everyone in it.
 export const LOGS = 64
@@ -426,10 +438,16 @@ export default class LogCarrier extends EventEmitter {
   async trim(id: string, before: number): Promise<void> {
     const conversation = this._conversations.get(id)
     if (conversation === undefined) return
-    for (const reader of conversation.theirs.values()) await this._trimTheirs(reader, before)
-    const trimmed = conversation.tail.then(() => this._trimMine(id, conversation, before))
-    conversation.tail = trimmed.catch(noop)
-    await trimmed
+    // As far as they're read now: what's read from here on isn't saved.
+    const theirs = [...conversation.theirs.values()].map((reader) =>
+      this._trimTheirs(reader, this._state.positions[reader.key] ?? 0, before)
+    )
+    const mine = conversation.tail.then(() => this._trimMine(id, conversation, before))
+    conversation.tail = mine.catch(noop)
+    const failed = (await Promise.allSettled([...theirs, mine])).find((r) => !fine(r))
+    // One that ended meanwhile had nothing left to clear.
+    if (failed === undefined || this._conversations.get(id) !== conversation) return
+    throw (failed as PromiseRejectedResult).reason
   }
 
   // The devices connected now.
@@ -520,15 +538,16 @@ export default class LogCarrier extends EventEmitter {
     return length
   }
 
-  // Their entries from before a date, as far as they were read here.
-  async _trimTheirs(reader: Reader, before: number): Promise<void> {
+  // Their entries from before a date, as far as they were read.
+  async _trimTheirs(reader: Reader, read: number, before: number): Promise<void> {
     const { core } = reader
     await core.ready()
-    const end = await older(core, this._state.positions[reader.key] ?? 0, before, this.max)
-    if (end === 0) return
+    const end = await older(core, reader.trimmed, read, before, this.max)
+    if (end === reader.trimmed) return
     // Or what's cleared is asked for again.
     this._download(reader)
     await core.clear(0, end)
+    reader.trimmed = end
   }
 
   // Yours, as far as the others have them. The newest entry says first what
@@ -539,17 +558,17 @@ export default class LogCarrier extends EventEmitter {
     const waiting = (this._state.sent[id] ?? []).map(([index]) => index)
     const has = Math.min(this._state.answered[id] ?? 0, mine.length, ...waiting)
     const from = await kept(conversation)
-    const end = await older(mine, has, before, this.max)
-    if (end > from) {
-      // An answer alone isn't worth a new entry each day, nor is a log that
-      // came back shorter to be written to.
-      if (!(await says(mine, from, end, this.max))) return
-      if ((this._state.written[id] ?? 0) > mine.length) return
-      await this._append(id, conversation, ANSWER, end)
-      conversation.from = end
-      this.emit('update')
-    }
-    if (end > 0) await mine.clear(0, end)
+    // Said to be gone, but the app ended before it was.
+    if (from > 0 && (await held(mine, from - 1, this.max)) !== null) await mine.clear(0, from)
+    const end = await older(mine, from, has, before, this.max)
+    // An answer alone isn't worth a new entry each day, nor is a log that
+    // came back shorter to be written to.
+    if (end === from || !(await says(mine, from, end, this.max))) return
+    if ((this._state.written[id] ?? 0) > mine.length) return
+    await this._append(id, conversation, ANSWER, end)
+    conversation.from = end
+    this.emit('update')
+    await mine.clear(from, end)
   }
 
   // Ask the others for what's not read yet, and no further than it will be.
@@ -602,7 +621,8 @@ export default class LogCarrier extends EventEmitter {
       retry: null,
       links: new Map(),
       held: Infinity,
-      download: null
+      download: null,
+      trimmed: 0
     }
     core.on('download', (index, _, peer) =>
       this._ondownload(reader, index as number, peer as Transfer)
@@ -648,12 +668,13 @@ export default class LogCarrier extends EventEmitter {
         try {
           block = (await core.get(index, { timeout: this.timeout }))!
         } catch {
-          const from = await first(core, this.max)
-          if (this._conversations.get(id)?.theirs.get(key) !== reader) break
-          if (from > index) {
-            // Its writer cleared it: read on from what they still keep.
-            this._state.positions[key] = from
+          const next = await this._past(core, index)
+          if (this.closed || this._conversations.get(id)?.theirs.get(key) !== reader) break
+          if (next > index) {
+            this._state.positions[key] = next
+            for (const i of reader.links.keys()) if (i < next) reader.links.delete(i)
             this._download(reader)
+            this.emit('update')
             continue
           }
           reader.retry = setTimeout(() => {
@@ -712,6 +733,21 @@ export default class LogCarrier extends EventEmitter {
       reader.again = false
       return this._read(id, reader)
     }
+  }
+
+  // Where to read on from when a block won't come: past it only if its
+  // writer cleared it and nobody connected has it, up to the first one that
+  // can still be read. Who has what is known only for the part of the log
+  // just asked about, so no further than that at once.
+  async _past(core: Core, index: number): Promise<number> {
+    const part = index - (index % PART) + PART
+    const from = Math.min(await first(core, this.max), part)
+    let next = index
+    while (next < from && core.peers.length > 0 && !core.peers.some((p) => has(p, next))) {
+      if ((await core.get(next, { wait: false }).catch(() => null)) !== null) break
+      next++
+    }
+    return next
   }
 
   // Say what was read, so the others know it arrived, even by way of
@@ -852,15 +888,21 @@ function told(core: Core, index: number): Promise<boolean> {
   })
 }
 
-// How many entries at the start of a log, up to `end`, are from before a
-// date. Entries are in the order they were written, so one that's older
+// Where a log's entries from before a date end, looked for from `start` up
+// to `end`. Entries are in the order they were written, so one that's older
 // says all before it are, whatever a wrong clock put on them.
-async function older(core: Core, end: number, before: number, max: number): Promise<number> {
-  for (let i = end; i > 0; i--) {
+async function older(
+  core: Core,
+  start: number,
+  end: number,
+  before: number,
+  max: number
+): Promise<number> {
+  for (let i = end; i > start; i--) {
     const entry = await held(core, i - 1, max)
     if (entry !== null && entry.at < before) return i
   }
-  return 0
+  return start
 }
 
 // Whether any of these entries is more than an answer.
@@ -897,6 +939,14 @@ async function held(core: Core, index: number, max: number): Promise<Entry | nul
   } catch {
     return null
   }
+}
+
+function has(peer: Holder, index: number): boolean {
+  return index < peer.remoteContiguousLength || peer.remoteBitfield.get(index)
+}
+
+function fine(result: PromiseSettledResult<unknown>): boolean {
+  return result.status === 'fulfilled'
 }
 
 function name(id: string): string {

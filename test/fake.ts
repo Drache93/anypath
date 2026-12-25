@@ -205,6 +205,7 @@ export class FakeCore extends EventEmitter {
   blocks: (Uint8Array | null)[]
   failGets: number
   purged: boolean
+  peers: { remoteContiguousLength: number; remoteBitfield: { get(i: number): boolean } }[]
 
   constructor(key: Uint8Array) {
     super()
@@ -212,6 +213,7 @@ export class FakeCore extends EventEmitter {
     this.blocks = []
     this.failGets = 0
     this.purged = false
+    this.peers = []
   }
 
   get length(): number {
