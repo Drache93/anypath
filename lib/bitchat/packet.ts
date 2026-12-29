@@ -1,5 +1,5 @@
 import b4a from 'b4a'
-import { inflateSync } from 'fflate/browser'
+import fflate from './inflate.cjs'
 
 // Bitchat's packets, as its apps put them on a Bluetooth link: a fixed header,
 // who sent it and to whom, what it holds, and a signature. Everything read
@@ -243,7 +243,7 @@ function inflate(wire: Uint8Array, size: number, type: number): Uint8Array | nul
   // writes past that.
   const room = new Uint8Array(size + 1)
   try {
-    const out = inflateSync(wire, { out: room })
+    const out = fflate.inflateSync(wire, { out: room })
     return out.byteLength === size ? b4a.from(out) : null
   } catch {
     return null

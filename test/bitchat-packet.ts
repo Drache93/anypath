@@ -1,6 +1,6 @@
 import test from 'brittle'
 import b4a from 'b4a'
-import { deflateSync } from 'fflate/browser'
+import fflate from '../lib/bitchat/inflate.cjs'
 import vectors from './bitchat/wire-vectors.json' with { type: 'json' }
 import {
   MESSAGE,
@@ -89,7 +89,7 @@ test('compressed bytes that grow past what they say, or past the limit, are refu
   const text = b4a.alloc(5000, 97)
   const p = packet(MESSAGE, ALICE, text, { at: 1 })
   p.compressed = true
-  p.wire = deflateSync(text)
+  p.wire = fflate.deflateSync(text)
   t.alike(decode(encode(p))!.payload, text)
 
   t.is(decode(encode({ ...p, payload: text.subarray(0, 100) })), null, 'says less')
