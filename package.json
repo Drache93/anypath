@@ -29,7 +29,8 @@
     "./rooms/nostr": "./lib/rooms-nostr.ts",
     "./rooms/link": "./lib/rooms-link.ts",
     "./geo": "./lib/geo.ts",
-    "./geohash": "./lib/geohash.ts"
+    "./geohash": "./lib/geohash.ts",
+    "./bitchat": "./lib/bitchat.ts"
   },
   "imports": {
     "#nostr-globals": {
@@ -76,6 +77,7 @@
     "bare-encoding": "^1.1.0",
     "bare-events": "^2.10.3",
     "compact-encoding": "^3.7.1",
+    "fflate": "^0.8.4",
     "nostr-tools": "^2.26.1",
     "protomux": "^3.13.1"
   },

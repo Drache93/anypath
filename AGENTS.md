@@ -31,50 +31,61 @@ Don't relitigate these without the user.
 15. **A mention is only text, written as the network it goes over writes one.** `@!node`, `@[name]` or `@nick`: no field beside it, so stock apps, bridges and anyone who writes the same are read alike. Who is meant, picking them and drawing it is the app's.
 16. **A question's answers go beside its text too, never instead** (`lib/choices.ts`). Nostr and private ntfy carry them (`choices`, a tag of ours that chat clients pass over) and the text lists them for everyone else. All or none: up to 8 short ones a button can show whole, as what's on a button is exactly what's sent back. Whoever answers names the question (`answering`), so a button tapped late can't answer a newer one. Drawing them, and when to take them away, is the app's.
 17. **What a message is from goes beside its text too, never instead** (`lib/source.ts`): `source`, a few words such as a program's name, for an end that sends for several things. It's still one end with one key: a source is only its sender's word, never someone of its own to trust, reach or answer apart.
+18. **On Bitchat's mesh we are a Bitchat app like any other** (`lib/bitchat.ts`): its packets, its Noise suite (SHA-256, not Holepunch's), its keys, nothing of ours on the wire. The published examples (`test/bitchat/`) are copied whole from its repo and never edited; when Bitchat changes them, copy them again. The key derivation from the seed can't change. Kept so nobody undoes it:
+    - An announcement is signed by the signing key it names, which proves nothing about the encryption key beside it: anyone can announce someone else's. So a public message has a `proof` only once that signing key came inside an encrypted session (`Mesh.prove`), and a proven key is never replaced by an announcement.
+    - A packet is marked as seen only once its signature holds, so a false copy can't keep the real one out; which link is whose (`_bind`) is only a hint for where files go, since an announcement can be played back.
+    - What's passed on is sent exactly as it came, compressed or not: the signature covers those bytes. Ours go uncompressed.
+    - An address of eight `ff` means everyone too, and is signed (Android writes it, iPhones leave it out): `Packet.all` keeps which.
+    - Limits on strangers go by link, not only by who they say they are: names are free. Nothing unsigned (a handshake begun, something that won't open) ends a session that works. Everyone on a shared link shares its limits, as nobody can say who wrote.
+    - Files go only to an app that said, inside this session, that it opens encrypted ones: the older way is readable by everyone who passes it on.
+    - Read marks are never sent, and one received counts as delivered.
+    - Not spoken: live voice, groups, notices, couriers, and Bitchat's own tunnel over LoRa. Signed ones are passed on.
 
 ## Layout
 
-| Path                  | What it is                                                                                                            |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `index.ts`            | `AnyPath`: carriers, options, route, send, peers                                                                      |
-| `lib/types.ts`        | `Carrier`, `Caps`, `Peer`, `Sent`, `Seen`, and the `Radio`, `Irc`, `Heard` slices                                     |
-| `lib/lora.ts`         | Meshtastic, through a bare-meshtastic `Client`                                                                        |
-| `lib/irc.ts`          | IRC, through any client with the `Irc` shape                                                                          |
-| `lib/stream.ts`       | `StreamCarrier`: messages on a protomux channel, connections for replication                                          |
-| `lib/mux.ts`          | A connection's Protomux: a fault reading what a peer sent costs its connection                                        |
-| `lib/hyperswarm.ts`   | `StreamCarrier` with Hyperswarm's caps                                                                                |
-| `lib/ble.ts`          | `StreamCarrier` with ble-swarm's caps                                                                                 |
-| `lib/nostr.ts`        | Nostr direct messages (NIP-17) over relays, through a socket slice                                                    |
-| `lib/nostr/`          | The web globals nostr-tools needs, loaded on Bare only (`#nostr-globals`)                                             |
-| `lib/geo.ts`          | Bitchat's location channels: public chat in a geohash cell over Nostr, a key per cell                                 |
-| `lib/rooms.ts`        | Small sealed records shared by everyone who holds a room's secret                                                     |
-| `lib/rooms-nostr.ts`  | Those records kept on Nostr relays, through the app's sockets                                                         |
-| `lib/rooms-link.ts`   | Those records over direct links, with no relay                                                                        |
-| `lib/geohash.ts`      | Geohash cells: valid, centre, level, and the relays Bitchat uses for a cell                                           |
-| `lib/ntfy.ts`         | ntfy topics as channels: one WebSocket per server, publishing over HTTPS, through the app's opener and publisher      |
-| `lib/ntfy-private.ts` | Private messages over ntfy between ends that hold each other's keys: to a topic, or a phone's push app                |
-| `lib/seal.ts`         | Sealing and opening those messages (NIP-59), and the wrap that names neither end                                      |
-| `lib/ways.ts`         | How an end is reached; the invite and the hello two ends begin with                                                   |
-| `lib/push.ts`         | Web Push: encrypting to a device (RFC 8291), VAPID, sending                                                           |
-| `lib/replies.ts`      | Replies and reactions as text: written, and read back                                                                 |
-| `lib/choices.ts`      | A question's answers: which can be buttons, and the line that says them in the text                                   |
-| `lib/source.ts`       | What on its sender's end a message is from, and that said in the text                                                 |
-| `lib/label.ts`        | Whether a few words can be shown whole: a choice, a source                                                            |
-| `lib/mentions.ts`     | Mentions in the text, written as each path has them, and read back                                                    |
-| `lib/keys.ts`         | A key pair, and a key short enough to compare                                                                         |
-| `cli/`                | The `anypath` command for machines with no screen, its own package: the only part here that opens sockets             |
-| `lib/log.ts`          | `LogCarrier`: a conversation as a set of replicated Hypercores, one per device in it                                  |
-| `lib/wave.ts`         | Sound: broadcast, Morse and a small-core replicator                                                                   |
-| `lib/history.ts`      | `Recorder` (a device's carriers into its own core) and `RemoteCarrier` (another device's carrier, read from its core) |
-| `docs/api.md`         | `AnyPath`, events, delivery states, writing a carrier                                                                 |
-| `docs/carriers.md`    | Each carrier: how it works, its options and limits                                                                    |
-| `docs/messages.md`    | What a message carries besides its text                                                                               |
-| `docs/trust.md`       | Who can read a message, and what proves who sent it                                                                   |
-| `docs/rooms.md`       | Rooms: what a group shares, and how                                                                                   |
-| `docs/history.md`     | History from trusted devices, then trusted contacts: design and trust rules                                           |
-| `test/`               | brittle tests, one file per module; `test/fake.ts` holds the fakes                                                    |
-| `modules.d.ts`        | Types for dependencies that have none                                                                                 |
-| `assets/logo.svg`     | The logo, used by the README                                                                                          |
+| Path                  | What it is                                                                                                                            |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `index.ts`            | `AnyPath`: carriers, options, route, send, peers                                                                                      |
+| `lib/types.ts`        | `Carrier`, `Caps`, `Peer`, `Sent`, `Seen`, and the `Radio`, `Irc`, `Heard` slices                                                     |
+| `lib/lora.ts`         | Meshtastic, through a bare-meshtastic `Client`                                                                                        |
+| `lib/irc.ts`          | IRC, through any client with the `Irc` shape                                                                                          |
+| `lib/stream.ts`       | `StreamCarrier`: messages on a protomux channel, connections for replication                                                          |
+| `lib/mux.ts`          | A connection's Protomux: a fault reading what a peer sent costs its connection                                                        |
+| `lib/hyperswarm.ts`   | `StreamCarrier` with Hyperswarm's caps                                                                                                |
+| `lib/ble.ts`          | `StreamCarrier` with ble-swarm's caps                                                                                                 |
+| `lib/nostr.ts`        | Nostr direct messages (NIP-17) over relays, through a socket slice                                                                    |
+| `lib/nostr/`          | The web globals nostr-tools needs, loaded on Bare only (`#nostr-globals`)                                                             |
+| `lib/geo.ts`          | Bitchat's location channels: public chat in a geohash cell over Nostr, a key per cell                                                 |
+| `lib/rooms.ts`        | Small sealed records shared by everyone who holds a room's secret                                                                     |
+| `lib/rooms-nostr.ts`  | Those records kept on Nostr relays, through the app's sockets                                                                         |
+| `lib/rooms-link.ts`   | Those records over direct links, with no relay                                                                                        |
+| `lib/geohash.ts`      | Geohash cells: valid, centre, level, and the relays Bitchat uses for a cell                                                           |
+| `lib/bitchat.ts`      | Bitchat's Bluetooth mesh: the chat near you, private messages, files, over links the app hands it                                     |
+| `lib/bitchat/`        | What that's made of: packets, what's in them, pieces, Noise and its sessions, the mesh, catching up, swapping Nostr keys              |
+| `lib/ntfy.ts`         | ntfy topics as channels: one WebSocket per server, publishing over HTTPS, through the app's opener and publisher                      |
+| `lib/ntfy-private.ts` | Private messages over ntfy between ends that hold each other's keys: to a topic, or a phone's push app                                |
+| `lib/seal.ts`         | Sealing and opening those messages (NIP-59), and the wrap that names neither end                                                      |
+| `lib/ways.ts`         | How an end is reached; the invite and the hello two ends begin with                                                                   |
+| `lib/push.ts`         | Web Push: encrypting to a device (RFC 8291), VAPID, sending                                                                           |
+| `lib/replies.ts`      | Replies and reactions as text: written, and read back                                                                                 |
+| `lib/choices.ts`      | A question's answers: which can be buttons, and the line that says them in the text                                                   |
+| `lib/source.ts`       | What on its sender's end a message is from, and that said in the text                                                                 |
+| `lib/label.ts`        | Whether a few words can be shown whole: a choice, a source                                                                            |
+| `lib/mentions.ts`     | Mentions in the text, written as each path has them, and read back                                                                    |
+| `lib/keys.ts`         | A key pair, and a key short enough to compare                                                                                         |
+| `cli/`                | The `anypath` command for machines with no screen, its own package: the only part here that opens sockets                             |
+| `lib/log.ts`          | `LogCarrier`: a conversation as a set of replicated Hypercores, one per device in it                                                  |
+| `lib/wave.ts`         | Sound: broadcast, Morse and a small-core replicator                                                                                   |
+| `lib/history.ts`      | `Recorder` (a device's carriers into its own core) and `RemoteCarrier` (another device's carrier, read from its core)                 |
+| `docs/api.md`         | `AnyPath`, events, delivery states, writing a carrier                                                                                 |
+| `docs/carriers.md`    | Each carrier: how it works, its options and limits                                                                                    |
+| `docs/messages.md`    | What a message carries besides its text                                                                                               |
+| `docs/trust.md`       | Who can read a message, and what proves who sent it                                                                                   |
+| `docs/rooms.md`       | Rooms: what a group shares, and how                                                                                                   |
+| `docs/history.md`     | History from trusted devices, then trusted contacts: design and trust rules                                                           |
+| `test/`               | brittle tests, one file per module; `test/fake.ts` holds the fakes, `test/bitchat/` Bitchat's own examples and the air between phones |
+| `modules.d.ts`        | Types for dependencies that have none                                                                                                 |
+| `assets/logo.svg`     | The logo, used by the README                                                                                                          |
 
 ## Conventions
 

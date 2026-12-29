@@ -12,6 +12,8 @@
 | IRC                               | The server, any bridge, and everyone in the channel                         |                                                                                                |
 | ntfy topic                        | The server, and everyone following it                                       |                                                                                                |
 | Bitchat place                     | Everyone                                                                    |                                                                                                |
+| Bitchat close by, to one person   | Only them                                                                   | The phones that pass it on see that something was sent, and to whom                            |
+| Bitchat close by, to everyone     | Everyone near, and whoever they pass it on to                               |                                                                                                |
 | Sound                             | Everyone in earshot                                                         |                                                                                                |
 
 `caps.private` says it for each carrier, so an app can show it beside the send button.
@@ -20,7 +22,7 @@
 
 Being private says who can read a message, not who wrote it. A message carries `proof` when something proved its sender:
 
-- `{ kind: 'key', key }`: it's signed by a key only they hold (Nostr, private ntfy), came over an encrypted connection from that key (direct, Bluetooth), or sits in a log only their device can write.
+- `{ kind: 'key', key }`: it's signed by a key only they hold (Nostr, private ntfy, Bitchat close by), came over an encrypted connection from that key (direct, Bluetooth), or sits in a log only their device can write.
 - `{ kind: 'server', key }`: an IRC server named the account. An account is only unique on its server, and a bridge's nicks may all share one, so keep the server with it.
 
 With no `proof`, the name is only a claim: an IRC nick, a radio's name, anything a bridge passes on, anything in a Bitchat place or an ntfy topic. `caps.proves` says which kind a carrier can give.

@@ -4,7 +4,7 @@ Each way is a **carrier**. The app opens the connection and hands it over, and t
 
 - [LoRa](#lora), [IRC](#irc)
 - [Direct connections](#direct-connections), [Bluetooth](#bluetooth), [Sound](#sound)
-- [Nostr](#nostr), [Bitchat places](#bitchat-places)
+- [Nostr](#nostr), [Bitchat places](#bitchat-places), [Bitchat close by](#bitchat-close-by)
 - [ntfy topics](#ntfy-topics), [Private ntfy](#private-ntfy)
 - [Shared logs](#shared-logs)
 
@@ -90,6 +90,22 @@ Bitchat's apps listen on the five relays nearest a place. `anypath/geohash` pick
 Relays pass these messages on without keeping them, so there's no history. Some keep them anyway: what one replays from the last hour comes in marked `old`.
 
 **Watching** shows how busy places are without joining them. `watch(cells)` brings in no messages and doesn't say you're there. `activity(cell)` says how many people are there, how many messages came in the last hour, and when the last one was. It still tells each relay which places you asked about, so watch only a handful, of city size or larger. `aside(urls)` names relays used only for watching, which never learn the places you follow. Anyone can make keys, so the counts say how busy a place looks, not who is there.
+
+## Bitchat close by
+
+`BitchatCarrier(seed, { nick, state, limit, each })` from `anypath/bitchat` (`bitchat`): what [Bitchat](https://github.com/permissionlesstech/bitchat)'s apps speak over Bluetooth, so someone who has only Bitchat can talk with your users. There's one public chat with everyone near (addressed `nearby`), private messages, and photos, recordings and files either way, about 110 KB at most. An address is someone's Bitchat key.
+
+- `seed` is 32 secret bytes the app keeps, used for nothing else: Bitchat says its user's name and key to anyone near.
+- The app finds the phones and hands each connection over: `add(link)` and `remove(link)`. A link takes `send(bytes)`, `max` bytes at a time, and emits `data` and `close`. Look for `SERVICE`, and its `CHARACTERISTIC`.
+- Where the system doesn't say which phone wrote, one link with `shared` stands for all of them: added once the first can receive, closed when the last goes, and emitting `joined` as each of the others comes.
+- `start()`, `stop()`, which says goodbye, and `tick()` every second.
+- Each phone passes on what it hears, so a message reaches people no single link does. What was said while you were away, up to six hours back, comes from whoever you meet next, marked `old`.
+- `limit` (300) and `each` (30) are the public lines a minute let in by one link, and from one person.
+- `keep(addresses)` names the people the app knows. They're asked to prove who they are when near, and aren't limited.
+- `whose(link)` says who seems to be at a link's other end: a hint, as anyone can play back what another said.
+- `share(address, secret)` tells someone the Nostr key you read, and `route` says theirs, so you can go on writing once apart.
+
+A private message is `delivered` once their app says so. A public one ends `sent`. What someone says in private is proven theirs by their key (`proof`); what they say to everyone is only once they've shown, in private, which key they sign with.
 
 ## ntfy topics
 
