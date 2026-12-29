@@ -35,6 +35,8 @@ Don't relitigate these without the user.
     - An announcement is signed by the signing key it names, which proves nothing about the encryption key beside it: anyone can announce someone else's. So a public message has a `proof` only once that signing key came inside an encrypted session (`Mesh.prove`), and a proven key is never replaced by an announcement.
     - A packet is marked as seen only once its signature holds, so a false copy can't keep the real one out; which link is whose (`_bind`) is only a hint for where files go, since an announcement can be played back.
     - What's passed on is sent exactly as it came, compressed or not: the signature covers those bytes. Ours go uncompressed.
+    - An address of eight `ff` means everyone too, and is signed (Android writes it, iPhones leave it out): `Packet.all` keeps which.
+    - Limits on strangers go by link, not only by who they say they are: names are free. Nothing unsigned (a handshake begun, something that won't open) ends a session that works.
     - Files go only to an app that said, inside this session, that it opens encrypted ones: the older way is readable by everyone who passes it on.
     - Read marks are never sent, and one received counts as delivered.
     - Not spoken: live voice, groups, notices, couriers, and Bitchat's own tunnel over LoRa. Signed ones are passed on.

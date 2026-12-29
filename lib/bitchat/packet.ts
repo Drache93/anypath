@@ -53,6 +53,9 @@ export interface Packet {
   // Who from and who to, in hex; null to everyone.
   from: string
   to: string | null
+  // To everyone, written out as an address of its own, as Android does, rather
+  // than left out. It's part of what's signed.
+  all: boolean
   // The way it was told to go, on version 2.
   route: string[]
   payload: Uint8Array
@@ -78,6 +81,7 @@ export function packet(
     at: opts.at ?? Date.now(),
     from,
     to: opts.to ?? null,
+    all: false,
     route: [],
     payload,
     wire: payload,
@@ -94,12 +98,13 @@ export function most(type: number): number {
 export function encode(p: Packet): Uint8Array {
   const wide = p.version === 2
   const routed = wide && p.route.length > 0
+  const to = p.to ?? (p.all ? ALL : null)
   const size = p.wire.byteLength + (p.compressed ? (wide ? 4 : 2) : 0)
   const out = b4a.alloc(
     HEADER +
       (wide ? 2 : 0) +
       ID +
-      (p.to === null ? 0 : ID) +
+      (to === null ? 0 : ID) +
       (routed ? 1 + p.route.length * ID : 0) +
       size +
       (p.signature === null ? 0 : SIGNED)
@@ -107,7 +112,7 @@ export function encode(p: Packet): Uint8Array {
   const view = new DataView(out.buffer, out.byteOffset, out.byteLength)
 
   let flags = 0
-  if (p.to !== null) flags |= RECIPIENT
+  if (to !== null) flags |= RECIPIENT
   if (p.signature !== null) flags |= SIGNATURE
   if (p.compressed) flags |= COMPRESSED
   if (routed) flags |= ROUTE
@@ -133,7 +138,7 @@ export function encode(p: Packet): Uint8Array {
     i += bytes.byteLength
   }
   put(b4a.from(p.from, 'hex'))
-  if (p.to !== null) put(b4a.from(p.to, 'hex'))
+  if (to !== null) put(b4a.from(to, 'hex'))
   if (routed) {
     out[i++] = p.route.length
     for (const hop of p.route) put(b4a.from(hop, 'hex'))
@@ -221,6 +226,7 @@ function parse(bytes: Uint8Array): Packet | null {
     at,
     from,
     to: to === ALL ? null : to,
+    all: to === ALL,
     route,
     payload,
     wire,

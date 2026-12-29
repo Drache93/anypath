@@ -10,23 +10,23 @@ const PATIENCE = 10000
 const GRACE = 30000
 const LIFE = 60 * 60000
 const MESSAGES = 1000
-const ANSWERING = 3
-const EACH = 10
-const ALL = 60
+const ANSWERING = 2
+const ALL = 120
 const MINUTE = 60000
 
 interface Slot {
   // Begun by us, and when.
   asking: Handshake | null
   asked: number
-  // Begun by them: more than one, as anyone can begin one in their name.
-  answering: Handshake[]
+  // Begun by them, and by which link: more than one, as anyone can begin one
+  // in their name, and only so many by each, so none crowds out another's.
+  answering: { handshake: Handshake; via: unknown }[]
+  heard: number
   current: Session | null
   since: number
   before: Session | null
   until: number
   key: Uint8Array | null
-  taken: number[]
 }
 
 export class Sessions {
@@ -65,7 +65,7 @@ export class Sessions {
   answering(peer: string): boolean {
     const slot = this._slots.get(peer)
     if (slot === undefined || slot.answering.length === 0) return false
-    return this.now() - slot.taken.at(-1)! < PATIENCE
+    return this.now() - slot.heard < PATIENCE
   }
 
   // The first message of a new session, or null while one is being made.
@@ -80,9 +80,13 @@ export class Sessions {
 
   // One of the three messages, from them. What to answer, if anything, and
   // whether there's now a session.
-  take(peer: string, message: Uint8Array): { answer: Uint8Array | null; ready: boolean } {
+  take(
+    peer: string,
+    message: Uint8Array,
+    via: unknown = null
+  ): { answer: Uint8Array | null; ready: boolean } {
     const nothing = { answer: null, ready: false }
-    if (message.byteLength === 32) return this._begun(peer, message)
+    if (message.byteLength === 32) return this._begun(peer, message, via)
 
     const slot = this._slots.get(peer)
     if (slot === undefined) return nothing
@@ -93,9 +97,9 @@ export class Sessions {
       return { answer, ready: true }
     }
     if (message.byteLength === 64) {
-      const made = slot.answering.find((handshake) => read(handshake, message, peer))
+      const made = slot.answering.find(({ handshake }) => read(handshake, message, peer))
       if (made === undefined) return nothing
-      this._made(slot, made)
+      this._made(slot, made.handshake)
       return { answer: null, ready: true }
     }
     return nothing
@@ -126,19 +130,26 @@ export class Sessions {
     return this.now() - slot.since > LIFE || slot.current.sent >= MESSAGES
   }
 
-  _begun(peer: string, message: Uint8Array): { answer: Uint8Array | null; ready: boolean } {
+  // Over: they left, or we did.
+  drop(peer: string): void {
+    this._slots.delete(peer)
+  }
+
+  _begun(
+    peer: string,
+    message: Uint8Array,
+    via: unknown
+  ): { answer: Uint8Array | null; ready: boolean } {
     const nothing = { answer: null, ready: false }
     const now = this.now()
-    const slot = this._slot(peer)
+    const known = this._slots.get(peer) ?? null
     // Both began at once: the lower id's goes on, and the other end drops
     // theirs by the same rule.
-    const asking = slot.asking !== null && now - slot.asked < PATIENCE
+    const asking = known !== null && known.asking !== null && now - known.asked < PATIENCE
     if (asking && this._me < peer) return nothing
 
-    slot.taken = slot.taken.filter((at) => now - at < MINUTE)
     this._taken = this._taken.filter((at) => now - at < MINUTE)
-    if (slot.taken.length >= EACH || this._taken.length >= ALL) return nothing
-    slot.taken.push(now)
+    if (this._taken.length >= ALL) return nothing
     this._taken.push(now)
 
     const handshake = new Handshake(this._keys, false)
@@ -149,8 +160,11 @@ export class Sessions {
     } catch {
       return nothing
     }
-    slot.answering.push(handshake)
-    if (slot.answering.length > ANSWERING) slot.answering.shift()
+    const slot = this._slot(peer)
+    slot.heard = now
+    slot.answering.push({ handshake, via })
+    const theirs = slot.answering.filter((a) => a.via === via)
+    if (theirs.length > ANSWERING) slot.answering.splice(slot.answering.indexOf(theirs[0]), 1)
     return { answer, ready: false }
   }
 
@@ -172,12 +186,12 @@ export class Sessions {
         asking: null,
         asked: 0,
         answering: [],
+        heard: 0,
         current: null,
         since: 0,
         before: null,
         until: 0,
-        key: null,
-        taken: []
+        key: null
       }
     } else {
       this._slots.delete(peer)
@@ -187,16 +201,15 @@ export class Sessions {
     return slot
   }
 
-  // The one unused longest goes, and one that came to nothing first.
+  // The one unused longest goes: first of those anyone could have begun, and
+  // one we're in the middle of beginning last.
   _forget(): void {
-    let oldest: string | null = null
-    for (const [peer, slot] of this._slots) {
-      if (slot.current === null) {
-        oldest = peer
-        break
-      }
-    }
-    this._slots.delete(oldest ?? this._slots.keys().next().value!)
+    const all = [...this._slots]
+    const found =
+      all.find(([, slot]) => slot.current === null && slot.asking === null) ??
+      all.find(([, slot]) => slot.asking === null) ??
+      all[0]
+    this._slots.delete(found[0])
   }
 }
 

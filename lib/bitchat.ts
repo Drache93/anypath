@@ -3,7 +3,7 @@ import { randomBytes } from '@noble/hashes/utils.js'
 import b4a from 'b4a'
 import { idOf, keys } from './bitchat/keys.ts'
 import type { Keys } from './bitchat/keys.ts'
-import { Mesh } from './bitchat/mesh.ts'
+import { Mesh, tidy } from './bitchat/mesh.ts'
 import type { After, BitchatLink, Person } from './bitchat/mesh.ts'
 import { ENCRYPTED, FILE, HANDSHAKE, MESSAGE, encode, packet } from './bitchat/packet.ts'
 import type { Packet } from './bitchat/packet.ts'
@@ -30,7 +30,8 @@ export const CHARACTERISTIC = 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d'
 
 // A file goes in at most this many pieces, or Bitchat won't have it.
 const MOST_PIECES = 256
-const PIECE = 469
+// What each holds, at least, on the links Bitchat's apps make.
+const PIECE = 440
 const AROUND_FILE = 512
 
 const CAPS: Caps = {
@@ -58,7 +59,14 @@ const NO_ANSWER = 60000
 const MOST_TRIES = 3
 const MOST_WAITING = 200
 const TAKEN_FOR = 7 * 60 * 60000
-const MOST_TAKEN = 2000
+const MOST_TAKEN = 5000
+const FAILURES = 3
+// Caught up on, from one person and by one link, in ten minutes.
+const OLD_EACH = 200
+const OLD_LINK = 1500
+// Private messages a minute from someone the app doesn't know.
+const PRIVATE_EACH = 30
+const PRIVATE_LINK = 120
 const OLD = 2 * 60000
 const MINUTE = 60000
 
@@ -73,6 +81,9 @@ interface Pending {
   // When it last went, and how often it has.
   went: number
   tries: number
+  // On its way now, and in which session it went.
+  going: boolean
+  session: unknown
 }
 
 interface Part {
@@ -85,6 +96,8 @@ export interface BitchatState {
   // Messages taken already, by name, and when: others on the mesh play them
   // back for hours.
   taken?: [string, number][]
+  // The same for private ones.
+  told?: [string, number][]
   // Keys proven to sign for someone: theirs, and the one they sign with.
   signers?: [string, string][]
 }
@@ -103,12 +116,14 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
   _sessions: Sessions
   _pending: Pending[]
   _taken: Map<string, number>
+  _told: Map<string, number>
+  // Messages in a row that wouldn't open, and when we last began anew for it.
+  _failed: Map<string, { count: number; began: number }>
   _signers: Map<string, string>
   // Who has said, inside the session there is, what they can do.
   _can: Map<string, number>
   _kept: Set<string>
-  _counts: number[]
-  _senders: Map<string, number[]>
+  _counts: Counts
   _nextId: number
 
   constructor(
@@ -128,7 +143,8 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     this.name = opts.name ?? 'bitchat'
     this.caps = CAPS
     this.now = opts.now ?? Date.now
-    // Lines a minute let in from everyone in the public chat, and from one.
+    // Lines a minute let in to the public chat by one link, and from one
+    // person. Someone the app knows, who has proven it's them, isn't counted.
     this.limit = opts.limit ?? 300
     this.each = opts.each ?? 30
 
@@ -144,14 +160,17 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     this._sessions = new Sessions(this._keys.noise, { now: this.now })
     this._pending = []
     this._taken = new Map(opts.state?.taken ?? [])
+    this._told = new Map(opts.state?.told ?? [])
+    this._failed = new Map()
     this._signers = new Map(opts.state?.signers ?? [])
     this._can = new Map()
     this._kept = new Set()
-    this._counts = []
-    this._senders = new Map()
+    this._counts = new Counts(this.now)
     this._nextId = 1
 
-    this._mesh.on('packet', (p: any) => this._packet(p))
+    this._mesh.on('packet', (p: any, via: any) => this._packet(p, via))
+    this._mesh.on('doubted', (id: any) => this._prove(id))
+    this._mesh.on('left', (id: any) => this._over(id))
     this._mesh.on('person', (person: any) => this._person(person))
     this._mesh.on('update', () => this.emit('update'))
     for (const [noise, sign] of this._signers) this._known(noise, sign)
@@ -183,6 +202,7 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     if (!this._on) return
     this._mesh.leave()
     this._on = false
+    for (const id of this._mesh.people.keys()) this._over(id)
     this.emit('update')
   }
 
@@ -199,6 +219,7 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     this._mesh.tick()
     const now = this.now()
     for (const pending of [...this._pending]) {
+      if (pending.going) continue
       const waited = now - pending.since
       if (pending.tries === 0) {
         if (waited > NO_SESSION) {
@@ -293,6 +314,7 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     const now = this.now()
     return {
       taken: [...this._taken].filter(([, at]) => now - at < TAKEN_FOR),
+      told: [...this._told].filter(([, at]) => now - at < TAKEN_FOR),
       signers: [...this._signers]
     }
   }
@@ -339,7 +361,17 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
   }
 
   _queue(sent: Sent, to: string, parts: Part[], file: boolean): Sent {
-    const pending = { to, sent, parts, file, since: this.now(), went: -Infinity, tries: 0 }
+    const pending: Pending = {
+      to,
+      sent,
+      parts,
+      file,
+      since: this.now(),
+      went: -Infinity,
+      tries: 0,
+      going: false,
+      session: null
+    }
     this._pending.push(pending)
     this._try(pending)
     return sent
@@ -350,7 +382,11 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
   _try(pending: Pending): void {
     const { to } = pending
     if (!this._sessions.ready(to)) return this._begin(to)
-    if (this._sessions.stale(to)) this._begin(to)
+    if (this._sessions.stale(to)) {
+      this._begin(to)
+      // Too long on the way: theirs may be gone before it's all there.
+      if (pending.file) return
+    }
     if (pending.file) {
       // Only to an app that said, in this session, that it opens these: an
       // older one would show nothing, and nobody would know.
@@ -361,10 +397,16 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
 
     pending.went = this.now()
     pending.tries++
+    pending.session = this._sessions.current(to)
+    const { session } = pending
     const left = pending.parts.filter((part) => !part.arrived)
     const all = left.map((part) => this._tell(to, part.body))
+    if (!pending.file) return
+    pending.going = true
     Promise.all(all).then((went) => {
-      if (!pending.file || !this._pending.includes(pending)) return
+      // Sent again meanwhile, in a new session: this one no longer matters.
+      if (pending.session !== session || !this._pending.includes(pending)) return
+      pending.going = false
       if (went.includes(false)) return this._fail(pending, 'NOT_SENT')
       // Whether one with no name for both ends arrived is never said.
       if (this._answered(pending)) return
@@ -401,34 +443,46 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     this.emit('sent', sent)
   }
 
-  _packet(p: Packet): void {
-    if (p.type === HANDSHAKE) this._handshake(p)
-    else if (p.type === ENCRYPTED) this._encrypted(p)
-    else this._public(p)
+  // They left, or we did: the next words are in a new session.
+  _over(id: string): void {
+    this._sessions.drop(id)
+    this._can.delete(id)
+    this._failed.delete(id)
   }
 
-  _handshake(p: Packet): void {
-    const { answer, ready } = this._sessions.take(p.from, p.payload)
+  _packet(p: Packet, via: any): void {
+    if (p.type === HANDSHAKE) this._handshake(p, via)
+    else if (p.type === ENCRYPTED) this._encrypted(p, via)
+    else this._public(p, via)
+  }
+
+  _handshake(p: Packet, via: any): void {
+    const { answer, ready } = this._sessions.take(p.from, p.payload, via)
     if (answer !== null) this._mesh.tell(p.from, HANDSHAKE, answer)
     if (!ready) return
 
     this._can.delete(p.from)
+    this._failed.delete(p.from)
+    this._mesh.heard(p.from, via)
     this._tell(p.from, inside.encodeInner(inside.STATE, this._state()))
-    for (const pending of [...this._pending]) if (pending.to === p.from) this._try(pending)
+    for (const pending of [...this._pending]) {
+      if (pending.to === p.from && !pending.file) this._try(pending)
+    }
   }
 
   _state(): Uint8Array {
     return inside.encodeState(CAN, this._keys.sign.publicKey)
   }
 
-  _encrypted(p: Packet): void {
+  _encrypted(p: Packet, via: any): void {
     const { from } = p
     const plain = this._sessions.open(from, p.payload)
     if (plain === null) {
-      // They hold a session we don't: one of us started afresh.
-      if (this._mesh.around(from) && !this._sessions.answering(from)) this._begin(from)
+      this._unopened(from)
       return
     }
+    this._failed.delete(from)
+    this._mesh.heard(from, via)
     const found = inside.decodeInner(plain)
     if (found === null) return
     const { type, body } = found
@@ -437,8 +491,23 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     else if (type === inside.DELIVERED || type === inside.READ) {
       this._arrived(from, b4a.toString(body))
     } else if (type === inside.ROUTE_EXCHANGE) this._route(from, b4a.toString(body))
-    else if (type === inside.TEXT) this._private(p, body)
-    else if (type === inside.PRIVATE_FILE) this._file(p, body)
+    else if (type === inside.TEXT) this._private(p, via, body)
+    else if (type === inside.PRIVATE_FILE) this._file(p, via, body)
+  }
+
+  // They hold a session we don't: one of us started afresh. But anyone can send
+  // something that won't open in their name, so where there is a session it
+  // takes several, and then not often.
+  _unopened(from: string): void {
+    if (!this._mesh.around(from) || this._sessions.answering(from)) return
+    if (!this._sessions.ready(from)) return this._begin(from)
+    const failed = this._failed.get(from) ?? { count: 0, began: -Infinity }
+    failed.count++
+    this._failed.set(from, failed)
+    if (failed.count < FAILURES || this.now() - failed.began < MINUTE) return
+    failed.count = 0
+    failed.began = this.now()
+    this._begin(from)
   }
 
   _stated(from: string, body: Uint8Array): void {
@@ -454,7 +523,10 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     while (this._signers.size > 500) this._signers.delete(this._signers.keys().next().value!)
     this._mesh.prove(from, noise, state.sign)
     for (const pending of [...this._pending]) {
-      if (pending.to === from && pending.tries === 0) this._try(pending)
+      // One that went in the session before is likely lost with it. It goes
+      // by the same name, so it isn't shown twice.
+      const lost = pending.session !== this._sessions.current(from)
+      if (pending.to === from && pending.file && lost) this._try(pending)
     }
   }
 
@@ -471,28 +543,31 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     }
   }
 
-  _private(p: Packet, body: Uint8Array): void {
+  _private(p: Packet, via: unknown, body: Uint8Array): void {
     const said = inside.decodeText(body)
     if (said === null) return
     if (/^\[(UN)?FAVORITED\]/.test(said.text)) {
       this._tell(p.from, inside.encodeInner(inside.DELIVERED, b4a.from(said.id)))
       return this._route(p.from, said.text)
     }
-    this._deliver(p, said.id, { ...this._words(p.from, said.text) })
+    this._deliver(p, via, said.id, { ...this._words(p.from, said.text) })
   }
 
-  _file(p: Packet, body: Uint8Array): void {
+  _file(p: Packet, via: unknown, body: Uint8Array): void {
     const file = inside.decodeFile(body)
     if (file === null) return
     const id = inside.fileId(p.from, this._mesh.me, file.name)
-    this._deliver(p, id, { text: '', file: shown(file) })
+    this._deliver(p, via, id, { text: '', file: shown(file) })
   }
 
   // A private message, said to have arrived each time it comes, as our last
   // answer may be what was lost, but given to the app once.
-  _deliver(p: Packet, id: string | null, what: Record<string, unknown>): void {
+  _deliver(p: Packet, via: unknown, id: string | null, what: Record<string, unknown>): void {
+    const again = id !== null && this._told.has(p.from + ':' + id)
+    if (!again && !this._kept.has(p.from) && !this._fewEnough(p.from, via)) return
     if (id !== null) this._tell(p.from, inside.encodeInner(inside.DELIVERED, b4a.from(id)))
-    if (id !== null && !this._take(p.from + ':' + id)) return
+    if (again) return
+    if (id !== null) take(this._told, p.from + ':' + id, this.now())
 
     const address = hex(this._sessions.key(p.from)!)
     this.emit('message', {
@@ -508,7 +583,7 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     })
   }
 
-  _public(p: Packet): void {
+  _public(p: Packet, via: unknown): void {
     const person = this._mesh.people.get(p.from)!
     const id = publicId(p)
     const at = Math.min(p.at, this.now())
@@ -524,9 +599,10 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
       if (text === '' || p.payload.byteLength > 16000) return
       what = this._words(p.from, text)
     }
-    // Those caught up on are counted by when they were sent.
-    if (!this._allowed(old ? p.from + '@' + Math.floor(at / MINUTE) : p.from)) return
-    if (!this._take(id)) return
+    if (this._taken.has(id)) return
+    const known = person.proven && this._kept.has(p.from)
+    if (!known && !this._allowed(p.from, via, old)) return
+    take(this._taken, id, this.now())
 
     const address = hex(person.noise)
     this.emit('message', {
@@ -570,14 +646,15 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
 
   _person(person: Person): void {
     if (this._kept.has(person.id) && this._mesh.around(person.id)) this._prove(person.id)
-    for (const pending of this._pending) {
+    for (const pending of [...this._pending]) {
       if (pending.to === person.id && pending.tries === 0) this._try(pending)
     }
   }
 
   _prove(id: string): void {
     const person = this._mesh.people.get(id)
-    if (person !== undefined && !person.proven) this._begin(id)
+    if (person === undefined || person.proven || this._sessions.ready(id)) return
+    this._begin(id)
   }
 
   _known(noise: string, sign: string): void {
@@ -591,30 +668,73 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     return (can & inside.FILES) !== 0
   }
 
-  // Whether it's new here; and from now on it isn't.
-  _take(id: string): boolean {
-    if (this._taken.has(id)) return false
-    this._taken.set(id, this.now())
-    if (this._taken.size > MOST_TAKEN) this._taken.delete(this._taken.keys().next().value!)
+  // By link as well as by sender: names cost nothing, so it's what bounds
+  // someone who makes many, and it leaves the other links' people alone.
+  _allowed(from: string, via: unknown, old: boolean): boolean {
+    if (old) {
+      return (
+        this._counts.under('old ' + from, OLD_EACH, 10 * MINUTE) &&
+        this._counts.under(via, OLD_LINK, 10 * MINUTE, 'old')
+      )
+    }
+    return (
+      this._counts.under('said ' + from, this.each, MINUTE) &&
+      this._counts.under(via, this.limit, MINUTE, 'said')
+    )
+  }
+
+  _fewEnough(from: string, via: unknown): boolean {
+    return (
+      this._counts.under('told ' + from, PRIVATE_EACH, MINUTE) &&
+      this._counts.under(via, PRIVATE_LINK, MINUTE, 'told')
+    )
+  }
+}
+
+// How many of each thing lately. What's counted by link goes with the link.
+class Counts {
+  now: () => number
+  _by: Map<string, { start: number; count: number; span: number }>
+  _links: WeakMap<object, string>
+  _next: number
+
+  constructor(now: () => number) {
+    this.now = now
+    this._by = new Map()
+    this._links = new WeakMap()
+    this._next = 1
+  }
+
+  // Counts one more, unless that's over `most` in this span.
+  under(what: unknown, most: number, span: number, kind = ''): boolean {
+    const key = typeof what === 'string' ? what : kind + ' ' + this._name(what as object)
+    const now = this.now()
+    let counted = this._by.get(key)
+    if (counted === undefined || now - counted.start >= span) {
+      counted = { start: now, count: 0, span }
+      this._by.set(key, counted)
+      if (this._by.size > 2000) this._clean(now)
+    }
+    if (counted.count >= most) return false
+    counted.count++
     return true
   }
 
-  _allowed(sender: string): boolean {
-    const now = this.now()
-    const recent = (all: number[]) => all.filter((at) => now - at < MINUTE)
-    this._counts = recent(this._counts)
-    const theirs = recent(this._senders.get(sender) ?? [])
-    if (this._counts.length >= this.limit || theirs.length >= this.each) return false
-    this._counts.push(now)
-    theirs.push(now)
-    this._senders.set(sender, theirs)
-    if (this._senders.size > 1000) {
-      for (const [key, all] of this._senders) {
-        if (recent(all).length === 0) this._senders.delete(key)
-      }
-    }
-    return true
+  _name(link: object): string {
+    let name = this._links.get(link)
+    if (name === undefined) this._links.set(link, (name = 'link ' + this._next++))
+    return name
   }
+
+  _clean(now: number): void {
+    for (const [key, { start, span }] of this._by) if (now - start >= span) this._by.delete(key)
+    while (this._by.size > 2000) this._by.delete(this._by.keys().next().value!)
+  }
+}
+
+function take(taken: Map<string, number>, id: string, now: number): void {
+  taken.set(id, now)
+  if (taken.size > MOST_TAKEN) taken.delete(taken.keys().next().value!)
 }
 
 function hex(bytes: Uint8Array): string {
@@ -660,7 +780,7 @@ function named(file: { name: string; type: string; data: Uint8Array }, now: numb
 
 function shown(file: Attached): { name: string; type: string | null; data: Uint8Array } {
   // Only its last part: a name is no place to put it.
-  const name = (file.name ?? '').split(/[/\\]/).pop()!
+  const name = tidy((file.name ?? '').split(/[/\\]/).pop()!, 120)
   return { name: name === '' ? 'file' : name, type: file.type, data: file.data }
 }
 

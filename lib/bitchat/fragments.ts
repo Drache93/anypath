@@ -28,7 +28,7 @@ interface Building {
 // The packet's pieces for a link that carries `max` bytes at a time.
 export function fragment(p: Packet, max: number, id: Uint8Array): Packet[] {
   const bytes = encode(p)
-  const around = HEADER + ID + (p.to === null ? 0 : ID) + PIECE_HEADER
+  const around = HEADER + ID + (p.to === null && !p.all ? 0 : ID) + PIECE_HEADER
   const chunk = Math.max(LEAST_CHUNK, Math.min(CHUNK, max - around))
   const total = Math.ceil(bytes.byteLength / chunk)
   const pieces: Packet[] = []
@@ -42,11 +42,12 @@ export function fragment(p: Packet, max: number, id: Uint8Array): Packet[] {
       at: p.at,
       from: p.from,
       to: p.to,
+      all: p.all,
       route: [],
       payload,
       wire: payload,
       compressed: false,
-      answer: false,
+      answer: p.answer,
       signature: null
     })
   }
@@ -114,7 +115,8 @@ export class Assembler {
     const whole = decode(b4a.concat(parts))
     // It must be what its pieces said: who from, who to, and what kind.
     if (whole === null || whole.type !== type) return null
-    if (whole.from !== p.from || whole.to !== p.to) return null
+    // An iPhone sends us what we missed in pieces to us, whoever it was to.
+    if (whole.from !== p.from || (whole.to !== p.to && whole.to !== null)) return null
     return whole
   }
 

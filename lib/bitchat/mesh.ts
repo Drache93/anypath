@@ -61,6 +61,10 @@ interface Linked {
   answered: number[]
   frames: Allowance
   checks: Allowance
+  shakes: Allowance
+  since: number
+  // When we last said who we are on it because they had.
+  told: number
   urgent: Job[]
   slow: Job[]
   busy: boolean
@@ -78,9 +82,11 @@ interface Kept {
 }
 
 // What others on the mesh speak of that we don't, and still pass on when its
-// sender signed it: notices, groups, keys left for later, relayed Nostr,
-// voice. The last two are to one person: a test of the way there and back.
-const SIGNED_OTHERS = new Set([0x23, 0x24, 0x25, 0x28, 0x29])
+// sender signed it: notices, keys left for later, voice. Bitchat doesn't sign
+// groups' messages and relayed Nostr, which have their own proof inside. The
+// last are to one person: a test of the way there and back.
+const SIGNED_OTHERS = new Set([0x23, 0x24, 0x29])
+const UNSIGNED_OTHERS = new Set([0x25, 0x28])
 const DIRECT_OTHERS = new Set([0x26, 0x27])
 
 const HOPS = 7
@@ -94,6 +100,7 @@ const MOST_SEEN = 5000
 const SEEN_FOR = 15 * 60000
 
 const ALONE = 4000
+const ALONE_FOR = 60000
 const TOGETHER = 20000
 const LEAST_ANNOUNCE = 1000
 const SYNC_FIRST = 3000
@@ -123,7 +130,10 @@ export class Mesh extends EventEmitter {
   _links: Map<BitchatLink, Linked>
   _pieces: Assembler
   _seen: Map<string, number>
-  _waiting: Map<string, () => void>
+  _waiting: Map<string, { cancel: () => void; from: Linked }>
+  // By which link someone's encrypted words last came, checked by whoever
+  // opened them.
+  _ways: Map<string, Linked>
   _announcements: Map<string, Kept>
   _messages: Map<string, Kept>
   _bytes: number
@@ -148,6 +158,7 @@ export class Mesh extends EventEmitter {
     this._pieces = new Assembler({ now: this.now })
     this._seen = new Map()
     this._waiting = new Map()
+    this._ways = new Map()
     this._announcements = new Map()
     this._messages = new Map()
     this._bytes = 0
@@ -187,6 +198,9 @@ export class Mesh extends EventEmitter {
       answered: [],
       frames: new Allowance(600, 150, this.now),
       checks: new Allowance(150, 40, this.now),
+      shakes: new Allowance(20, 0.5, this.now),
+      since: this.now(),
+      told: this.now(),
       urgent: [],
       slow: [],
       busy: false,
@@ -207,6 +221,7 @@ export class Mesh extends EventEmitter {
     if (linked === undefined) return
     linked.off()
     this._links.delete(link)
+    for (const [id, way] of this._ways) if (way === linked) this._ways.delete(id)
     for (const job of [...linked.urgent, ...linked.slow]) job.done?.(false)
     linked.urgent = []
     linked.slow = []
@@ -219,6 +234,7 @@ export class Mesh extends EventEmitter {
   }
 
   announce(): void {
+    this._announced = this.now()
     this._announceOn([...this._links.values()])
   }
 
@@ -229,7 +245,7 @@ export class Mesh extends EventEmitter {
     const links = [...this._links.values()]
     if (links.length === 0) return
 
-    const every = links.some((l) => l.peer === null) ? ALONE : TOGETHER
+    const every = links.some((l) => l.peer === null && now - l.since < ALONE_FOR) ? ALONE : TOGETHER
     if (now - this._announced >= every) this.announce()
     for (const linked of links) {
       if (now < linked.next) continue
@@ -253,6 +269,13 @@ export class Mesh extends EventEmitter {
     return this._send(p, this._towards(p, null))
   }
 
+  // Their words came by this link and opened, so it's a way to them.
+  heard(id: string, via: Linked): void {
+    if (!this._links.has(via.link)) return
+    this._ways.set(id, via)
+    if (this._ways.size > this.most) this._ways.delete(this._ways.keys().next().value!)
+  }
+
   // The key they sign with, from inside an encrypted session.
   prove(id: string, noise: Uint8Array, signing: Uint8Array): void {
     const known = this.people.get(id)
@@ -268,6 +291,14 @@ export class Mesh extends EventEmitter {
         said: 0
       })
     } else {
+      // Someone else had announced their key as their own: nothing they said of
+      // it holds, nor may it keep the real one out.
+      if (!b4a.equals(known.sign, signing)) {
+        known.name = ''
+        known.can = null
+        known.said = 0
+        this._announcements.delete(id)
+      }
       known.sign = signing
       known.proven = true
     }
@@ -281,13 +312,14 @@ export class Mesh extends EventEmitter {
 
   // Never the same twice: two alike in one millisecond would be one.
   _date(): number {
-    this._last = Math.max(this._last + 1, this.now())
+    // Unless the clock was put back: then it's the clock that's right.
+    const now = this.now()
+    this._last = this._last - now > 60000 ? now : Math.max(this._last + 1, now)
     return this._last
   }
 
   _announceOn(links: Linked[]): void {
     if (links.length === 0) return
-    this._announced = this.now()
     const near = [...this._links.values()].flatMap((l) => (l.peer === null ? [] : [l.peer]))
     const p = this._signed(
       ANNOUNCE,
@@ -311,7 +343,8 @@ export class Mesh extends EventEmitter {
     }
   }
 
-  _receive(linked: Linked, p: Packet): void {
+  // `straight`: from whoever is at the other end, passed on by nobody.
+  _receive(linked: Linked, p: Packet, straight = p.ttl === HOPS): void {
     if (p.from === this.me) return
     const now = this.now()
     // Sent again because we asked: only just after we did.
@@ -320,8 +353,13 @@ export class Mesh extends EventEmitter {
 
     const id = b4a.toString(packetId(p), 'hex')
     if (this._again(id)) {
-      if (this._links.size > 2) this._cancel(id)
-      if (p.type === ANNOUNCE && p.ttl === HOPS) this._bind(linked, p.from, id)
+      // Everyone near it will have had it from them. Not for what's to one
+      // person, or in pieces: we may be the only way to the next phone.
+      const waiting = this._waiting.get(id)
+      if (p.to === null && p.type !== FRAGMENT && this._links.size > 2) {
+        if (waiting !== undefined && waiting.from !== linked) this._cancel(id)
+      }
+      if (p.type === ANNOUNCE && straight) this._bind(linked, p.from, id)
       return
     }
 
@@ -332,7 +370,9 @@ export class Mesh extends EventEmitter {
       const whole = this._pieces.take(p)
       // The pieces were passed on, so it isn't again; and it came from
       // nowhere in particular.
-      if (whole !== null) this._receive(linked, { ...whole, ttl: 0, answer: p.answer })
+      if (whole !== null) {
+        this._receive(linked, { ...whole, ttl: 0, answer: p.answer }, straight)
+      }
       return
     }
 
@@ -345,8 +385,9 @@ export class Mesh extends EventEmitter {
 
     if (p.type === HANDSHAKE || p.type === ENCRYPTED) {
       if (p.to === null) return
+      if (p.type === HANDSHAKE && !linked.shakes.take()) return
       this._mark(id)
-      this.emit('packet', p)
+      this.emit('packet', p, linked)
       return
     }
 
@@ -359,7 +400,7 @@ export class Mesh extends EventEmitter {
       if (p.at === this.people.get(p.from)!.said) {
         this._announcements.set(p.from, { packet: p, id: packetId(p) })
       }
-      if (p.ttl === HOPS) this._bind(linked, p.from, id)
+      if (straight) this._bind(linked, p.from, id)
       this._relay(linked, p, id)
       this.emit('person', this.people.get(p.from))
       this.emit('update')
@@ -367,13 +408,19 @@ export class Mesh extends EventEmitter {
     }
 
     const person = this.people.get(p.from)
+    if (person !== undefined && UNSIGNED_OTHERS.has(p.type)) {
+      this._mark(id)
+      this._relay(linked, p, id)
+      return
+    }
     if (person === undefined || !verify(p, person.sign)) return
     this._mark(id)
     this._relay(linked, p, id)
     if (SIGNED_OTHERS.has(p.type)) return
-    if (p.type === LEAVE) this._left(p.from)
+    // One from before they last said they're here is played back.
+    if (p.type === LEAVE && p.at >= person.said) this._left(p.from)
     if (p.type === MESSAGE) this._keep(p)
-    if (p.type === MESSAGE || p.type === FILE) this.emit('packet', p)
+    if (p.type === MESSAGE || p.type === FILE) this.emit('packet', p, linked)
   }
 
   _timely(p: Packet): boolean {
@@ -391,7 +438,12 @@ export class Mesh extends EventEmitter {
     if (said === null || idOf(said.noise) !== p.from || !verify(p, said.sign)) return false
     const known = this.people.get(p.from)
     if (known !== undefined && !b4a.equals(known.sign, said.sign)) {
-      if (known.proven || this.now() - known.at < SKEW) return false
+      if (known.proven) return false
+      if (this.now() - known.at < SKEW) {
+        // Two say they're the same person. Only one can open what's sent.
+        this.emit('doubted', p.from)
+        return false
+      }
     }
     if (known !== undefined && p.at < known.said) return true
     this._add(person(p, said, known, p.answer ? Math.min(p.at, this.now()) : this.now()))
@@ -402,11 +454,11 @@ export class Mesh extends EventEmitter {
     const { people } = this
     people.delete(someone.id)
     if (people.size >= this.most) {
-      for (const id of people.keys()) {
-        if (this._pinned.has(id)) continue
-        people.delete(id)
-        this._announcements.delete(id)
-        break
+      const all = [...people.values()].filter(({ id }) => !this._pinned.has(id))
+      const gone = all.find((p) => !p.proven && !this.linked(p.id)) ?? all[0]
+      if (gone !== undefined) {
+        people.delete(gone.id)
+        this._announcements.delete(gone.id)
       }
     }
     people.set(someone.id, someone)
@@ -416,6 +468,7 @@ export class Mesh extends EventEmitter {
     const person = this.people.get(id)!
     person.at = -Infinity
     this._announcements.delete(id)
+    this.emit('left', id)
     this.emit('update')
   }
 
@@ -426,7 +479,10 @@ export class Mesh extends EventEmitter {
     if (latest === undefined || b4a.toString(latest.id, 'hex') !== id) return
     if (linked.peer === from) return
     linked.peer = from
-    if (this.now() - this._announced >= LEAST_ANNOUNCE) this._announceOn([linked])
+    if (this.now() - linked.told >= LEAST_ANNOUNCE) {
+      linked.told = this.now()
+      this._announceOn([linked])
+    }
     this.emit('update')
   }
 
@@ -435,7 +491,7 @@ export class Mesh extends EventEmitter {
   _relay(linked: Linked, p: Packet, id: string): void {
     if (p.ttl <= 1 || p.answer) return
     const count = this._links.size
-    let ttl = p.ttl
+    let ttl = Math.min(p.ttl, HOPS)
     if (p.to === null && count > 2) {
       ttl = Math.min(ttl, count >= 6 ? 5 : p.type === ANNOUNCE ? 7 : 6)
     }
@@ -446,38 +502,41 @@ export class Mesh extends EventEmitter {
       this._waiting.delete(id)
       this._send({ ...p, ttl: ttl - 1 }, links)
     })
-    this._waiting.set(id, cancel)
+    this._waiting.set(id, { cancel, from: linked })
   }
 
   _cancel(id: string): void {
-    this._waiting.get(id)?.()
+    this._waiting.get(id)?.cancel()
     this._waiting.delete(id)
   }
 
-  // Every link but the one it came by. Pieces to one person go by theirs
-  // alone, where there's one: a file on every link would be too much.
+  // Every link but the one it came by. Files to one person go by theirs alone,
+  // where there's one, as on every link they'd be too much: any said to be
+  // theirs, and the one their own words came by.
   _towards(p: Packet, except: Linked | null): Linked[] {
     const links = [...this._links.values()].filter((l) => l !== except && l.peer !== p.from)
     if (p.to === null) return links
-    const theirs = links.filter((l) => l.peer === p.to)
+    const theirs = links.filter((l) => l.peer === p.to || this._ways.get(p.to!) === l)
     const long = p.type === FRAGMENT || p.payload.byteLength > 1024
-    return long && theirs.length > 0 ? theirs.slice(0, 1) : links
+    return long && theirs.length > 0 ? theirs : links
   }
 
   _broadcast(p: Packet): Promise<boolean> {
     return this._send(p, [...this._links.values()])
   }
 
-  // True once it has gone out whole on any of the links.
-  async _send(p: Packet, links: Linked[]): Promise<boolean> {
+  // True as soon as it has gone out whole on any of the links.
+  _send(p: Packet, links: Linked[]): Promise<boolean> {
     const whole = frame(p)
     const cut = new Map<number, Uint8Array[]>()
     const all = links.map((linked) => {
-      if (!this._links.has(linked.link)) return false
+      if (!this._links.has(linked.link)) return Promise.resolve(false)
       const { max } = linked.link
-      if (whole.byteLength <= max) return this._queue(linked, [whole], p.type === FRAGMENT)
+      if (whole.byteLength <= max) {
+        return this._queue(linked, [whole], p.answer || p.type === FRAGMENT)
+      }
       // Too long already as a piece, or cut before for a wider link.
-      if (p.type === FRAGMENT) return false
+      if (p.type === FRAGMENT) return Promise.resolve(false)
       let pieces = cut.get(max)
       if (pieces === undefined) {
         pieces = fragment(p, max, randomBytes(8)).map(frame)
@@ -485,7 +544,10 @@ export class Mesh extends EventEmitter {
       }
       return this._queue(linked, pieces, true)
     })
-    return (await Promise.all(all)).includes(true)
+    return new Promise((resolve) => {
+      for (const one of all) one.then((went) => went && resolve(true))
+      Promise.all(all).then((went) => resolve(went.includes(true)))
+    })
   }
 
   _queue(linked: Linked, frames: Uint8Array[], slow: boolean): Promise<boolean> {
@@ -552,7 +614,7 @@ export class Mesh extends EventEmitter {
     if (wanted.announcements) for (const kept of this._announcements.values()) look(kept, 0)
     if (wanted.messages) for (const kept of this._messages.values()) look(kept, wanted.since)
     for (const packet of missing.slice(0, MOST_ANSWER)) {
-      this._queue(linked, [frame({ ...packet, ttl: 0, answer: true })], true)
+      this._send({ ...packet, ttl: 0, answer: true }, [linked])
     }
   }
 
@@ -618,12 +680,12 @@ function person(p: Packet, said: Announcement, known: Person | undefined, at: nu
 }
 
 // A name on one line, and not a page of it.
-function tidy(name: string): string {
+export function tidy(name: string, most = 40): string {
   const line = name.replace(
     /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
     ''
   )
-  return [...line.trim()].slice(0, 40).join('')
+  return [...line.trim()].slice(0, most).join('')
 }
 
 // So many at once, and so many a second after.

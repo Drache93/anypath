@@ -3,6 +3,10 @@ import b4a from 'b4a'
 import BitchatCarrier from '../../lib/bitchat.ts'
 import type { BitchatState } from '../../lib/bitchat.ts'
 import type { Incoming, Sent } from '../../lib/types.ts'
+import { idOf, keys, sign } from '../../lib/bitchat/keys.ts'
+import { ANNOUNCE, decode, encode, packet } from '../../lib/bitchat/packet.ts'
+import type { Packet } from '../../lib/bitchat/packet.ts'
+import { encodeAnnouncement } from '../../lib/bitchat/payloads.ts'
 import { clock } from '../fake.ts'
 
 // One end of a Bluetooth connection: what's sent on it comes out of the
@@ -103,4 +107,33 @@ export class Air {
     }
     await this.settle()
   }
+}
+
+// A stranger's radio, sending whatever it likes.
+export function stranger(air: Air, phone: Phone) {
+  const [end, theirs] = link()
+  phone.carrier.add(theirs)
+  const who = keys(b4a.alloc(32, 99))
+  const id = idOf(who.noise.publicKey)
+  const say = async (p: Packet) => {
+    await end.send(encode(p))
+    await air.settle()
+  }
+  const hello = (opts: { at?: number; as?: Phone; sign?: Uint8Array; name?: string } = {}) => {
+    const noise =
+      opts.as === undefined ? who.noise.publicKey : b4a.from(opts.as.carrier.address, 'hex')
+    const payload = encodeAnnouncement({
+      name: opts.name ?? 'eve',
+      noise,
+      sign: who.sign.publicKey,
+      near: [],
+      can: null
+    })
+    const at = opts.at ?? air.clock.now()
+    return sign(packet(ANNOUNCE, idOf(noise), payload, { at }), who.sign.secret)
+  }
+  const got: Packet[] = []
+  end.on('data', (bytes: any) => got.push(decode(bytes)!))
+  const signed = (p: Packet) => sign(p, who.sign.secret)
+  return { end, who, id, say, hello, sign: signed, got: () => got }
 }
