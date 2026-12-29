@@ -1,9 +1,11 @@
 import test from 'brittle'
+import b4a from 'b4a'
 import { hello, parseInvite } from 'anypath/ways'
 import { ask } from '../lib/asking.ts'
 import { choose, link, readRelays, setUp } from '../lib/link.ts'
 import Listener from '../lib/listener.ts'
 import Machine from '../lib/machine.ts'
+import { sendPicture } from '../lib/picture.ts'
 import Problem from '../lib/problem.ts'
 import { read } from '../lib/reading.ts'
 import { parseWords } from '../lib/words.ts'
@@ -279,4 +281,26 @@ test('nostr: with the clock wrong, nothing runs, even what comes before all is i
   listener.on('log', (text: any) => logs.push(text))
   await until(() => logs.length > 0)
   t.is(logs[0], 'hi not run: the clock here is wrong')
+})
+
+test('nostr: a picture goes in sealed parts, and back together is the same', async (t) => {
+  const { phone, machine, person } = await start(t)
+  const data = new Uint8Array(30_000).map((_, i) => i % 251)
+  t.is(await sendPicture(machine, person, 'night.jpg', data), null)
+  await until(() => phone.messages.length === 3)
+  const bodies = phone.messages.map((m) => JSON.parse(m.data.body))
+  t.ok(phone.messages.every((m) => m.data.type === 'ekho/picture' && m.text === ''))
+  t.alike(
+    bodies.map((b) => b.n),
+    [3, 3, 3]
+  )
+  t.ok(
+    bodies.every((b) => b.id === bodies[0].id && b.type === 'image/jpeg' && b.name === 'night.jpg')
+  )
+  const whole = b4a.concat(bodies.sort((a, b) => a.i - b.i).map((b) => b4a.from(b.data, 'base64')))
+  t.ok(b4a.equals(whole, data))
+  t.ok(/not a JPEG/.test((await sendPicture(machine, person, 'notes.txt', data))!))
+  t.ok(
+    /bigger than/.test((await sendPicture(machine, person, 'big.png', new Uint8Array(400_000)))!)
+  )
 })

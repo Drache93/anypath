@@ -87,7 +87,7 @@ export default class Machine extends EventEmitter {
   // it by as it goes, before anyone has said it's there.
   async say(
     person: Person,
-    out: Pick<Outgoing, 'text' | 'answering' | 'choices' | 'source'>,
+    out: Pick<Outgoing, 'text' | 'answering' | 'choices' | 'source' | 'data'>,
     going: (id: string) => void = () => {}
   ): Promise<string | null> {
     try {
