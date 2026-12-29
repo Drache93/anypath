@@ -73,7 +73,7 @@ Besides `send`:
 
 A message that waited, or is sent again, should go with `written` (ms), when it was first written: it keeps its date and its `id`, so whoever gets it twice can tell. Incoming messages carry `written`, never later than now, to show; `signed`, the same date as its writer signed it, for an app that acts on messages and should refuse old and future ones; `relay`, where the first copy came from; and `old`, if a relay was holding it from before it was connected.
 
-What people send from Bitchat is read like any other message, with `bitchat` set, its `id` the one Bitchat gave it, the same if it also came close by. Those `known` says yes to are told it arrived.
+What people send from Bitchat is read like any other message, with `bitchat` set to who they say they are on its mesh, its `id` the one Bitchat gave it, the same if it also came close by. Those `known` says yes to are told it arrived.
 
 Events besides a carrier's own: `arrived (from, ref)` when something sent to Bitchat before a restart all arrived, by the `ref` it was sent with; `refused (url, reason, was)` when a relay won't serve you, `skipped (url)` when it holds more than was asked for, and `reading (url)` when it's asked for older messages.
 
@@ -106,7 +106,7 @@ Relays pass these messages on without keeping them, so there's no history. Some 
 - `limit` (300) and `each` (30) are the public lines a minute let in by one link, and from one person.
 - `keep(addresses)` names the people the app knows. They're asked to prove who they are when near, and aren't limited.
 - `whose(link)` says who seems to be at a link's other end: a hint, as anyone can play back what another said.
-- `share(address, secret)` tells someone the Nostr key you read, and `route ({ from, nostr, signed })` says theirs, so you can go on writing once apart, over [Nostr](#nostr) with `bitchat`. `signed` says the key signed that it's theirs, as on an iPhone. Bitchat on Android gives no proof, so an unsigned one is only their word: never join it with someone you know by that key. `nostr` is null once they take it back.
+- `share(address, secret)` tells someone the Nostr key you read, and `route ({ from, nostr, signed })` says theirs, so you can go on writing once apart, over [Nostr](#nostr) with `bitchat`. `signed` says the key signed that it's theirs, as on an iPhone. Bitchat on Android gives no proof, so an unsigned one is only their word: never join it with someone you know by that key. What they then write over Nostr says who they are on the mesh (`bitchat`): the same as `meshId(address)`, and both keys have named each other. `nostr` is null once they take it back.
 
 A private message is `delivered` once their app says so. A public one ends `sent`. What someone says in private is proven theirs by their key (`proof`); what they say to everyone is only once they've shown, in private, which key they sign with.
 

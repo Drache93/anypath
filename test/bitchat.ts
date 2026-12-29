@@ -4,7 +4,7 @@ import b4a from 'b4a'
 import * as nip19 from 'nostr-tools/nip19'
 import * as pure from 'nostr-tools/pure'
 import AnyPath from '../index.ts'
-import { NEARBY } from '../lib/bitchat.ts'
+import { NEARBY, meshId } from '../lib/bitchat.ts'
 import { idOf, keys, sign } from '../lib/bitchat/keys.ts'
 import { ENCRYPTED, LEAVE, MESSAGE, decode, encode, packet } from '../lib/bitchat/packet.ts'
 import { encodeState } from '../lib/bitchat/payloads.ts'
@@ -458,4 +458,13 @@ test('AnyPath sends a file only by a way that takes one', async (t) => {
   t.is(sent.via, 'bitchat')
   t.is(other.sends.length, 0)
   t.is(new AnyPath([other]).send(near, { text: '', file }).reason, 'NO_CARRIER')
+})
+
+test('someone is on the mesh by the short form of their key', async (t) => {
+  const air = new Air()
+  const a = air.phone(1, 'ana')
+  const b = air.phone(2, 'boris')
+  const [end] = await air.meet(a, b)
+  const said = end.sent.map((bytes) => decode(bytes)!.from)
+  t.ok(said.includes(meshId(a.carrier.address)))
 })

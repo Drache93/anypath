@@ -31,6 +31,8 @@ export interface Letter {
   type: 'text' | 'arrived'
   id: string
   text: string
+  // Who its writer says they are on the mesh: the short form of their key there.
+  mesh: string
 }
 
 // The message inside, as whoever sealed it wrote it: only parsed JSON.
@@ -75,11 +77,11 @@ export function read(content: string): Letter | null {
   if (said === null) return null
   if (said.type === inside.TEXT) {
     const text = inside.decodeText(said.body)
-    return text === null ? null : { type: 'text', ...text }
+    return text === null ? null : { type: 'text', ...text, mesh: p.from }
   }
   // Reading it is having it: we never say more, so we show no more.
   if (said.type !== inside.DELIVERED && said.type !== inside.READ) return null
-  return { type: 'arrived', id: b4a.toString(said.body), text: '' }
+  return { type: 'arrived', id: b4a.toString(said.body), text: '', mesh: p.from }
 }
 
 // A wrap for `to` around that, dated `at` (seconds) inside.

@@ -94,6 +94,12 @@ interface Part {
   arrived: boolean
 }
 
+// The short form of someone's key that packets on the mesh carry, and what
+// they write over Nostr too (`Incoming.bitchat`).
+export function meshId(address: string): string {
+  return idOf(b4a.from(address, 'hex'))
+}
+
 export interface BitchatState {
   // Messages taken already, by name, and when: others on the mesh play them
   // back for hours.
@@ -254,7 +260,7 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
   // prove who they are when they're near, so what they say to everyone is
   // known to be theirs.
   keep(addresses: string[]): void {
-    this._kept = new Set(addresses.filter(isKey).map((a) => idOf(b4a.from(a, 'hex'))))
+    this._kept = new Set(addresses.filter(isKey).map((a) => meshId(a)))
     this._mesh.pin([...this._kept])
     for (const id of this._kept) if (this._mesh.around(id)) this._prove(id)
   }
@@ -267,7 +273,7 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     const address = peer.addresses[this.name]?.[0]
     if (address === undefined || !this.live()) return 'no'
     if (address === NEARBY) return 'now'
-    return isKey(address) && this._mesh.around(idOf(b4a.from(address, 'hex'))) ? 'now' : 'no'
+    return isKey(address) && this._mesh.around(meshId(address)) ? 'now' : 'no'
   }
 
   peers(): Seen[] {
@@ -327,7 +333,7 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     // passes over the other, whichever comes first.
     const said = [route.bind(this._keys, secret), route.name(secret)]
     const parts = said.map((text) => this._part(inside.TEXT, uuid(), text))
-    return this._queue(sent, idOf(b4a.from(address, 'hex')), parts, false)
+    return this._queue(sent, meshId(address), parts, false)
   }
 
   toJSON(): BitchatState {

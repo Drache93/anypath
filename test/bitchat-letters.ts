@@ -3,6 +3,8 @@ import test from 'brittle'
 import b4a from 'b4a'
 import * as pure from 'nostr-tools/pure'
 import * as letters from '../lib/bitchat/letters.ts'
+import { ENCRYPTED, encode, packet } from '../lib/bitchat/packet.ts'
+import { TEXT, encodeInner, encodeText } from '../lib/bitchat/payloads.ts'
 import android from './bitchat/envelope-android.json' with { type: 'json' }
 import ios from './bitchat/envelope-ios.json' with { type: 'json' }
 
@@ -34,17 +36,30 @@ test('a letter opens for whoever it is for, whichever keys the two have', (t) =>
     t.is(rumor.created_at, 5)
     t.alike(rumor.tags, [['p', to]])
     t.is(rumor.id, pure.getEventHash(rumor))
-    t.alike(letters.read(rumor.content), { type: 'text', id: 'ID-1', text: 'on the ridge' })
+    t.alike(said(rumor.content), { type: 'text', id: 'ID-1', text: 'on the ridge' })
     t.exception(() => letters.open(ana, wrap), 'and for nobody else')
   }
 })
 
 test('word that one arrived', (t) => {
-  t.alike(letters.read(letters.writeArrived('ID-1', 5000)), {
+  t.alike(said(letters.writeArrived('ID-1', 5000)), {
     type: 'arrived',
     id: 'ID-1',
     text: ''
   })
+})
+
+// Without who it says wrote it, which is made up in ours.
+function said(content: string) {
+  const { mesh, ...rest } = letters.read(content)!
+  return { ...rest, ...(/^[0-9a-f]{16}$/.test(mesh) ? {} : { mesh }) }
+}
+
+test('a letter gives the name on the mesh its writer put in it', (t) => {
+  const from = '0011223344556677'
+  const body = encodeInner(TEXT, encodeText('ID-1', 'hi'))
+  const content = 'bitchat1:' + b4a.toString(encode(packet(ENCRYPTED, from, body)), 'base64')
+  t.is(letters.read(content)!.mesh, from)
 })
 
 test('what is no letter says nothing', (t) => {
