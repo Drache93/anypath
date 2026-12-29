@@ -1261,20 +1261,37 @@ test('sent again as written then, it goes to Bitchat under the same ids', async 
   t.unlike(carrier.send(to, { text: 'hi' }).ref, carrier.send(to, { text: 'hi' }).ref)
 })
 
-test('parts for Bitchat are dated in order, within the day iPhones take', async (t) => {
-  const { c, relay, carrier, me } = await setup()
+test('what goes to Bitchat is dated in order, within the day iPhones take', async (t) => {
+  const { c, relay, carrier } = await setup()
   const { secret, pub } = keys()
   carrier.bitchat = () => true
-  const dates = () =>
-    relay.events.splice(0).map((e) => letters.open(secret, e).created_at - c.now() / 1000)
-  carrier.send(peer({ nostr: [pub] }), { text: 'x '.repeat(300) })
+  const send = async (text: string, ago = 0) => {
+    carrier.send(peer({ nostr: [pub] }), { text, written: c.now() - ago })
+    await settle()
+    const all = relay.events.splice(0).map((e) => letters.open(secret, e).created_at)
+    return all.map((at) => at - c.now() / 1000)
+  }
+  t.alike(await send('long ago', 3 * DAY * 1000), [-12 * 3600])
+  t.alike(await send('and then', 2 * DAY * 1000), [-12 * 3600 + 1])
+  t.alike(await send('look at this:'), [0])
+  t.alike(await send('x '.repeat(300)), [1, 2, 3])
+})
+
+test('sent to Bitchat again, only what had not arrived is waited for', async (t) => {
+  const { c, relay, carrier, me } = await setup()
+  const lena = bitchat(relay, me.pub)
+  carrier.bitchat = () => true
+  const out = { text: 'x '.repeat(200), written: c.now() }
+  carrier.send(peer({ nostr: [lena.pub] }), out)
   await settle()
-  t.alike(dates(), [-2, -1, 0])
-  const DAYS = 3 * DAY * 1000
-  carrier.send(peer({ nostr: [pub] }), { text: 'x '.repeat(200), written: c.now() - DAYS })
+  const [first, last] = lena.got()
+  lena.arrived(first.id)
   await settle()
-  t.alike(dates(), [-23 * 3600, -23 * 3600 + 1])
-  t.ok(me)
+  const again = carrier.send(peer({ nostr: [lena.pub] }), out)
+  await settle()
+  lena.arrived(last.id)
+  await settle()
+  t.is(again.state, 'delivered')
 })
 
 test('Bitchat gets no blank part, and nothing far too long', async (t) => {

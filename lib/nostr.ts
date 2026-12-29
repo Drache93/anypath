@@ -63,8 +63,11 @@ const LETTERS_FOR = 7 * 24 * 60 * 60_000
 const MOST_WAITING = 500
 // A longer text would be a flood of events to a relay.
 const MOST_PARTS = 20
-// iPhones pass over what says it was written over a day ago (seconds).
-const LATEST = 23 * 60 * 60
+// iPhones pass over what says it was written over a day ago, so it says less
+// than that, with time left to be fetched (seconds).
+const LATEST = 12 * 60 * 60
+// Both take what's dated this far ahead.
+const AHEAD = 10 * 60
 
 // The date of a message far out of a calendar's reach isn't one (ms).
 const FOREVER = 8.64e15
@@ -202,6 +205,8 @@ export default class NostrCarrier extends EventEmitter {
   // By `Sent.ref`.
   _waiting: Map<string, Waiting>
   _letters: Map<string, number>
+  // The last date a letter to each went with (seconds).
+  _dated: Map<string, number>
   // Wraps taken, with when each says it was made (never later than now).
   _ids: Map<string, number>
   // Wraps dropped this run, and not saved: strangers' over the limit, and
@@ -257,6 +262,7 @@ export default class NostrCarrier extends EventEmitter {
       this._waiting.set(ref, { to, at, left: new Set(left), sent: null })
     }
     this._letters = new Map(opts.state?.letters)
+    this._dated = new Map()
     this._ids = new Map(opts.state?.seen)
     this._dropped = new Set()
     // A saved `since` never asks from later than two days ago, whatever
@@ -414,7 +420,7 @@ export default class NostrCarrier extends EventEmitter {
   }
 
   // The same for Bitchat, which reads only short ones: a wrap for each part,
-  // a second apart, as it shows them by date.
+  // each dated after the last, as it shows them by date.
   _letter(sent: Sent, parts: Part[], when?: number): Event[] {
     const to = sent.address!
     sent.ref = parts.at(-1)!.id
@@ -422,8 +428,11 @@ export default class NostrCarrier extends EventEmitter {
 
     const now = Math.floor(this.now() / 1000)
     const written = Math.floor((when ?? this.now()) / 1000)
-    const at = Math.min(Math.max(written, now - LATEST), now - parts.length + 1)
-    const left = new Set(parts.map((part) => part.id))
+    const after = Math.min((this._dated.get(to) ?? 0) + 1, now + AHEAD - parts.length)
+    const at = Math.max(Math.min(written, now), now - LATEST, after)
+    this._dated.set(to, at + parts.length - 1)
+    // Sent again, what arrived already may never be said again.
+    const left = this._waiting.get(sent.ref)?.left ?? new Set(parts.map((part) => part.id))
     this._waiting.set(sent.ref, { to, at: this.now(), left, sent })
     if (this._waiting.size > MOST_WAITING) {
       this._waiting.delete(this._waiting.keys().next().value!)
