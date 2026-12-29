@@ -216,8 +216,10 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     this._mesh.remove(link)
   }
 
-  // The address of who's at a link's other end, once they've said so on it:
-  // two links to one person are one too many.
+  // The address of who's at a link's other end, once they've said so on it.
+  // Only a hint, for which link to give up when there's no room for another:
+  // anyone can play back what someone else said, so one that works is never
+  // closed for this alone.
   whose(link: BitchatLink): string | null {
     const id = this._mesh.whose(link)
     const person = id === null ? undefined : this._mesh.people.get(id)

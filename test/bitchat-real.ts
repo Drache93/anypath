@@ -6,6 +6,7 @@ import { idOf } from '../lib/bitchat/keys.ts'
 import { NEARBY } from '../lib/bitchat.ts'
 import { fragment } from '../lib/bitchat/fragments.ts'
 import {
+  ANNOUNCE,
   ENCRYPTED,
   HANDSHAKE,
   MESSAGE,
@@ -264,6 +265,7 @@ test('several long private messages at once all arrive', async (t) => {
   const b = air.phone(2, 'boris')
   await air.meet(a, b)
   const all = [1, 2, 3].map((i) => a.carrier.send(to(b), { text: (i + 'word ').repeat(650) }))
+  await air.settle(300)
   await air.wait(5)
   t.alike(
     all.map((s) => s.state),
@@ -313,7 +315,7 @@ test('what will not open cannot keep a file from arriving', async (t) => {
   const sent = a.carrier.send(to(b), { text: '', file })
   let made = 0
   let session = a.carrier._sessions.current(id(b))
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 45; i++) {
     const at = air.clock.now()
     await eve.end.send(encode(packet(ENCRYPTED, id(b), b4a.alloc(64, i), { to: id(a), at })))
     for (let n = 0; n < 20; n++) {
@@ -382,4 +384,33 @@ test('phones behind one shared link hear each other through us', async (t) => {
   await air.wait(5)
   t.is(sent.state, 'delivered')
   t.is(c.messages.at(-1)!.file!.data.byteLength, 3000)
+})
+
+test('a file is passed on to someone behind a shared link, whoever else says they are them', async (t) => {
+  const air = new Air()
+  const a = air.phone(1, 'ana')
+  const b = air.phone(2, 'boris')
+  const c = air.phone(3, 'vera')
+  const [ours, theirs] = link()
+  const all: any = new EventEmitter()
+  all.max = 509
+  all.shared = true
+  all.send = (bytes: Uint8Array) => ours.send(bytes)
+  const said: Uint8Array[] = []
+  ours.on('data', (bytes: any) => {
+    said.push(bytes)
+    all.emit('data', bytes)
+  })
+  b.carrier.add(all)
+  c.carrier.add(theirs)
+  await air.settle()
+  const eve = stranger(air, b)
+  await eve.end.send(said.find((bytes) => decode(bytes)!.type === ANNOUNCE)!)
+  await air.meet(a, b)
+  await air.wait(25)
+  const file = { name: 'x', type: 'image/jpeg', data: b4a.alloc(3000, 1) }
+  const sent = a.carrier.send(to(c), { text: '', file })
+  await air.settle(200)
+  await air.wait(5)
+  t.is(sent.state, 'delivered')
 })

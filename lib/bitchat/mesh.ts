@@ -32,9 +32,10 @@ import { ask, decodeAsk, has, idOf as packetId } from './sync.ts'
 export interface BitchatLink extends EventEmitter {
   // Most bytes it takes at a time.
   readonly max: number
-  // Several phones are at its end, all given what's sent and nobody said which
-  // wrote: what one says is passed back on it for the others. It emits
-  // `joined` as each comes.
+  // Several phones may be at its end, all given what's sent and nobody said
+  // which wrote: what one says is passed back on it for the others. To be added
+  // once the first can receive, closed when the last goes, and to emit `joined`
+  // as each of the others can; `max` is what they all take.
   readonly shared?: boolean
   send(bytes: Uint8Array): Promise<void> | void
 }
@@ -180,7 +181,8 @@ export class Mesh extends EventEmitter {
     return [...this._links.values()].some((l) => l.peer === id)
   }
 
-  // Who's at the other end, once they've said so.
+  // Who's at the other end, once someone's said so on it: a hint, as anyone
+  // can play back what another said.
   whose(link: BitchatLink): string | null {
     return this._links.get(link)?.peer ?? null
   }
@@ -536,7 +538,10 @@ export class Mesh extends EventEmitter {
     if (p.to === null) return links
     const long = p.type === FRAGMENT || p.payload.byteLength > 1024
     if (!long || !links.some((l) => l.peer === p.to)) return links
-    return links.filter((l) => l.peer === p.to || this._ways.get(p.to!) === l)
+    // A shared one always: nobody can say who's on it.
+    return links.filter(
+      (l) => l.link.shared === true || l.peer === p.to || this._ways.get(p.to!) === l
+    )
   }
 
   _broadcast(p: Packet): Promise<boolean> {
@@ -615,7 +620,7 @@ export class Mesh extends EventEmitter {
     if (p.to !== null && p.to !== this.me) return
     const now = this.now()
     linked.answered = linked.answered.filter((at) => now - at < ANSWERS_IN)
-    if (linked.answered.length >= ANSWERS) return
+    if (linked.answered.length >= (linked.link.shared === true ? 4 * ANSWERS : ANSWERS)) return
     const wanted = decodeAsk(p.payload)
     if (wanted === null) return
     linked.answered.push(now)
