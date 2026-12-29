@@ -110,7 +110,9 @@ export class Recorder extends EventEmitter {
 
     this._on(paths, 'message', (msg) => {
       const message = msg as Incoming
-      if (message.at !== undefined) return
+      // A file stays on the device it came to: a core keeps what's in it for
+      // good, and every device reads all of it.
+      if (message.at !== undefined || message.file !== undefined) return
       this._append({ type: 'message', at: this.now(), message })
     })
     this._on(paths, 'sent', (s) => {

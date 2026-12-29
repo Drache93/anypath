@@ -1,0 +1,671 @@
+import EventEmitter from 'bare-events'
+import { randomBytes } from '@noble/hashes/utils.js'
+import b4a from 'b4a'
+import { idOf, keys } from './bitchat/keys.ts'
+import type { Keys } from './bitchat/keys.ts'
+import { Mesh } from './bitchat/mesh.ts'
+import type { After, BitchatLink, Person } from './bitchat/mesh.ts'
+import { ENCRYPTED, FILE, HANDSHAKE, MESSAGE, encode, packet } from './bitchat/packet.ts'
+import type { Packet } from './bitchat/packet.ts'
+import * as inside from './bitchat/payloads.ts'
+import type { Attached } from './bitchat/payloads.ts'
+import { bind, bound } from './bitchat/route.ts'
+import { Sessions } from './bitchat/sessions.ts'
+import { sha256 } from '@noble/hashes/sha2.js'
+import type { Caps, Carrier, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
+
+// Bitchat's own Bluetooth mesh, so someone with Bitchat and someone with this
+// can talk: the chat everyone near is in, private messages, photos and files.
+// The app finds the phones and hands each connection over; this speaks what
+// Bitchat's apps speak on it.
+
+export type { BitchatLink }
+
+// The one public chat, everyone near and whoever they reach.
+export const NEARBY = 'nearby'
+
+// Bluetooth's names for what Bitchat's apps look for.
+export const SERVICE = 'f47b5e2d-4a9e-4c5a-9b3f-8e1d2c3a4b5c'
+export const CHARACTERISTIC = 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d'
+
+// A file goes in at most this many pieces, or Bitchat won't have it.
+const MOST_PIECES = 256
+const PIECE = 469
+const AROUND_FILE = 512
+
+const CAPS: Caps = {
+  text: 4000,
+  direct: true,
+  broadcast: true,
+  replicate: false,
+  files: MOST_PIECES * PIECE - AROUND_FILE,
+  attached: MOST_PIECES * PIECE - AROUND_FILE,
+  reactions: 'text',
+  replies: 'text',
+  receipts: 'delivered',
+  throughput: 10000,
+  range: 'room',
+  // A private message is, and what's said to everyone isn't.
+  private: false,
+  proves: 'key',
+  data: false
+}
+
+const CAN = inside.FILES | inside.FILE_RECEIPTS
+const TICK_AGAIN = 10000
+const NO_SESSION = 30000
+const NO_ANSWER = 60000
+const MOST_TRIES = 3
+const MOST_WAITING = 200
+const TAKEN_FOR = 7 * 60 * 60000
+const MOST_TAKEN = 2000
+const OLD = 2 * 60000
+const MINUTE = 60000
+
+// A message to one person until they say they have it: a long one goes in
+// parts, each with a name of its own.
+interface Pending {
+  to: string
+  sent: Sent
+  parts: Part[]
+  file: boolean
+  since: number
+  // When it last went, and how often it has.
+  went: number
+  tries: number
+}
+
+interface Part {
+  id: string | null
+  body: Uint8Array
+  arrived: boolean
+}
+
+export interface BitchatState {
+  // Messages taken already, by name, and when: others on the mesh play them
+  // back for hours.
+  taken?: [string, number][]
+  // Keys proven to sign for someone: theirs, and the one they sign with.
+  signers?: [string, string][]
+}
+
+export default class BitchatCarrier extends EventEmitter implements Carrier {
+  name: string
+  caps: Caps
+  now: () => number
+  limit: number
+  each: number
+  // Ours, as others address us.
+  address: string
+  _on: boolean
+  _keys: Keys
+  _mesh: Mesh
+  _sessions: Sessions
+  _pending: Pending[]
+  _taken: Map<string, number>
+  _signers: Map<string, string>
+  // Who has said, inside the session there is, what they can do.
+  _can: Map<string, number>
+  _kept: Set<string>
+  _counts: number[]
+  _senders: Map<string, number[]>
+  _nextId: number
+
+  constructor(
+    seed: Uint8Array,
+    opts: {
+      name?: string
+      nick?: string
+      now?: () => number
+      after?: After
+      state?: BitchatState | null
+      limit?: number
+      each?: number
+    } = {}
+  ) {
+    super()
+
+    this.name = opts.name ?? 'bitchat'
+    this.caps = CAPS
+    this.now = opts.now ?? Date.now
+    // Lines a minute let in from everyone in the public chat, and from one.
+    this.limit = opts.limit ?? 300
+    this.each = opts.each ?? 30
+
+    this._on = false
+    this._keys = keys(seed)
+    this.address = hex(this._keys.noise.publicKey)
+    this._mesh = new Mesh(this._keys, {
+      name: opts.nick,
+      can: CAN,
+      now: this.now,
+      after: opts.after
+    })
+    this._sessions = new Sessions(this._keys.noise, { now: this.now })
+    this._pending = []
+    this._taken = new Map(opts.state?.taken ?? [])
+    this._signers = new Map(opts.state?.signers ?? [])
+    this._can = new Map()
+    this._kept = new Set()
+    this._counts = []
+    this._senders = new Map()
+    this._nextId = 1
+
+    this._mesh.on('packet', (p: any) => this._packet(p))
+    this._mesh.on('person', (person: any) => this._person(person))
+    this._mesh.on('update', () => this.emit('update'))
+    for (const [noise, sign] of this._signers) this._known(noise, sign)
+  }
+
+  get state(): CarrierState {
+    if (!this._on) return 'off'
+    return this.live() ? 'on' : 'connecting'
+  }
+
+  get nick(): string {
+    return this._mesh.name
+  }
+
+  set nick(nick: string) {
+    if (nick === this._mesh.name) return
+    this._mesh.name = nick
+    this._mesh.announce()
+  }
+
+  // Wanted: the app is looking for phones, whether or not one is linked yet.
+  start(): void {
+    this._on = true
+    this.emit('update')
+  }
+
+  // Say goodbye. The app closes the links once `leave` is done.
+  stop(): void {
+    if (!this._on) return
+    this._mesh.leave()
+    this._on = false
+    this.emit('update')
+  }
+
+  add(link: BitchatLink): void {
+    this._mesh.add(link)
+  }
+
+  remove(link: BitchatLink): void {
+    this._mesh.remove(link)
+  }
+
+  // To call every second while it's on.
+  tick(): void {
+    this._mesh.tick()
+    const now = this.now()
+    for (const pending of [...this._pending]) {
+      const waited = now - pending.since
+      if (pending.tries === 0) {
+        if (waited > NO_SESSION) {
+          this._fail(pending, this._sessions.ready(pending.to) ? 'NO_FILES' : 'NO_ANSWER')
+        } else this._try(pending)
+      } else if (waited > NO_ANSWER) this._fail(pending, 'NO_ANSWER')
+      else if (!pending.file && now - pending.went > TICK_AGAIN && pending.tries < MOST_TRIES) {
+        this._try(pending)
+      }
+    }
+  }
+
+  // People the app knows by these addresses: never forgotten, and asked to
+  // prove who they are when they're near, so what they say to everyone is
+  // known to be theirs.
+  keep(addresses: string[]): void {
+    this._kept = new Set(addresses.filter(isKey).map((a) => idOf(b4a.from(a, 'hex'))))
+    this._mesh.pin([...this._kept])
+    for (const id of this._kept) if (this._mesh.around(id)) this._prove(id)
+  }
+
+  live(): boolean {
+    return this._on && this._mesh.links > 0
+  }
+
+  reaches(peer: Peer): Reach {
+    const address = peer.addresses[this.name]?.[0]
+    if (address === undefined || !this.live()) return 'no'
+    if (address === NEARBY) return 'now'
+    return isKey(address) && this._mesh.around(idOf(b4a.from(address, 'hex'))) ? 'now' : 'no'
+  }
+
+  peers(): Seen[] {
+    const now = this.now()
+    const seen: Seen[] = []
+    for (const person of this._mesh.people.values()) {
+      if (person.name === '') continue
+      seen.push({
+        carrier: this.name,
+        address: hex(person.noise),
+        name: person.name,
+        since: now - person.at,
+        reach: this.live() && this._mesh.around(person.id) ? 'now' : 'no',
+        detail: { linked: this._mesh.linked(person.id), files: this._takesFiles(person) }
+      })
+    }
+    return seen
+  }
+
+  send(peer: Peer, out: Outgoing): Sent {
+    const sent: Sent = {
+      id: this._nextId++,
+      via: this.name,
+      state: 'sending',
+      reason: null,
+      address: null,
+      as: 'text',
+      next: []
+    }
+    const address = peer.addresses[this.name]?.[0]
+    if (!this.live()) return fail(sent, 'BITCHAT_OFFLINE')
+    if (address === undefined) return fail(sent, 'NO_ADDRESS')
+    sent.address = address
+
+    const text = out.action === undefined ? out.text : `* ${this.nick} ${out.action} *`
+    if (b4a.byteLength(text) > this.caps.text) return fail(sent, 'TOO_LONG')
+    if (address === NEARBY) return this._sayAll(sent, text, out)
+    if (!isKey(address)) return fail(sent, 'NO_ADDRESS')
+    return this._sayOne(sent, address, text, out)
+  }
+
+  // Tell someone the Nostr key we read, proven to be ours, so their Bitchat
+  // can write to it when we're apart: what adding a favourite does there. It
+  // makes the two keys one person to them, so only when the user says so.
+  share(address: string, secret: Uint8Array): Sent {
+    const text = bind(this._keys, secret)
+    const sent: Sent = {
+      id: this._nextId++,
+      via: this.name,
+      state: 'sending',
+      reason: null,
+      address,
+      as: 'text',
+      next: []
+    }
+    if (!this.live()) return fail(sent, 'BITCHAT_OFFLINE')
+    const parts = [this._part(inside.TEXT, uuid(), text)]
+    return this._queue(sent, idOf(b4a.from(address, 'hex')), parts, false)
+  }
+
+  toJSON(): BitchatState {
+    const now = this.now()
+    return {
+      taken: [...this._taken].filter(([, at]) => now - at < TAKEN_FOR),
+      signers: [...this._signers]
+    }
+  }
+
+  _sayAll(sent: Sent, text: string, out: Outgoing): Sent {
+    let type = MESSAGE
+    let payload: Uint8Array = b4a.from(text)
+    if (out.file !== undefined) {
+      const file = named(out.file, this.now())
+      if (tooLong(file, this.caps.attached!)) return fail(sent, 'TOO_LONG')
+      type = FILE
+      payload = inside.encodeFile(file)
+    } else if (text.trim() === '') return fail(sent, 'EMPTY')
+
+    const { packet, went } = this._mesh.say(type, payload)
+    sent.ref = publicId(packet)
+    went.then((ok) => this._settle(sent, ok ? 'sent' : 'failed', ok ? null : 'NOT_SENT'))
+    return sent
+  }
+
+  _sayOne(sent: Sent, address: string, text: string, out: Outgoing): Sent {
+    const to = idOf(b4a.from(address, 'hex'))
+    if (!this._mesh.around(to)) return fail(sent, 'NOT_NEAR')
+    if (this._pending.length >= MOST_WAITING) return fail(sent, 'BUSY')
+
+    if (out.file !== undefined) {
+      const file = named(out.file, this.now())
+      if (tooLong(file, this.caps.attached!)) return fail(sent, 'TOO_LONG')
+      const id = inside.fileId(this._mesh.me, to, file.name)
+      const body = inside.encodeInner(inside.PRIVATE_FILE, inside.encodeFile(file))
+      if (id !== null) sent.ref = id
+      return this._queue(sent, to, [{ id, body, arrived: false }], true)
+    }
+    if (text === '') return fail(sent, 'EMPTY')
+    const parts = inside
+      .split(text, inside.MOST_TEXT)
+      .map((part) => this._part(inside.TEXT, uuid(), part))
+    sent.ref = parts[0].id!
+    return this._queue(sent, to, parts, false)
+  }
+
+  _part(type: number, id: string, text: string): Part {
+    return { id, body: inside.encodeInner(type, inside.encodeText(id, text)), arrived: false }
+  }
+
+  _queue(sent: Sent, to: string, parts: Part[], file: boolean): Sent {
+    const pending = { to, sent, parts, file, since: this.now(), went: -Infinity, tries: 0 }
+    this._pending.push(pending)
+    this._try(pending)
+    return sent
+  }
+
+  // Sends what hasn't arrived, once there's a session: begins one if not, and
+  // it goes when that's made.
+  _try(pending: Pending): void {
+    const { to } = pending
+    if (!this._sessions.ready(to)) return this._begin(to)
+    if (this._sessions.stale(to)) this._begin(to)
+    if (pending.file) {
+      // Only to an app that said, in this session, that it opens these: an
+      // older one would show nothing, and nobody would know.
+      const can = this._can.get(to)
+      if (can === undefined) return
+      if ((can & inside.FILES) === 0) return this._fail(pending, 'NO_FILES')
+    }
+
+    pending.went = this.now()
+    pending.tries++
+    const left = pending.parts.filter((part) => !part.arrived)
+    const all = left.map((part) => this._tell(to, part.body))
+    Promise.all(all).then((went) => {
+      if (!pending.file || !this._pending.includes(pending)) return
+      if (went.includes(false)) return this._fail(pending, 'NOT_SENT')
+      // Whether one with no name for both ends arrived is never said.
+      if (this._answered(pending)) return
+      this._pending.splice(this._pending.indexOf(pending), 1)
+      this._settle(pending.sent, 'sent', null)
+    })
+  }
+
+  _answered(pending: Pending): boolean {
+    const can = this._can.get(pending.to) ?? 0
+    if (pending.parts[0].id === null || (can & inside.FILE_RECEIPTS) === 0) return false
+    // From when it had all gone, however long that took.
+    pending.since = this.now()
+    return true
+  }
+
+  _tell(to: string, body: Uint8Array): Promise<boolean> {
+    return this._mesh.tell(to, ENCRYPTED, this._sessions.seal(to, body))
+  }
+
+  _begin(to: string): void {
+    const message = this._sessions.begin(to)
+    if (message !== null) this._mesh.tell(to, HANDSHAKE, message)
+  }
+
+  _fail(pending: Pending, reason: string): void {
+    this._pending.splice(this._pending.indexOf(pending), 1)
+    this._settle(pending.sent, 'failed', reason)
+  }
+
+  _settle(sent: Sent, state: Sent['state'], reason: string | null): void {
+    sent.state = state
+    sent.reason = reason
+    this.emit('sent', sent)
+  }
+
+  _packet(p: Packet): void {
+    if (p.type === HANDSHAKE) this._handshake(p)
+    else if (p.type === ENCRYPTED) this._encrypted(p)
+    else this._public(p)
+  }
+
+  _handshake(p: Packet): void {
+    const { answer, ready } = this._sessions.take(p.from, p.payload)
+    if (answer !== null) this._mesh.tell(p.from, HANDSHAKE, answer)
+    if (!ready) return
+
+    this._can.delete(p.from)
+    this._tell(p.from, inside.encodeInner(inside.STATE, this._state()))
+    for (const pending of [...this._pending]) if (pending.to === p.from) this._try(pending)
+  }
+
+  _state(): Uint8Array {
+    return inside.encodeState(CAN, this._keys.sign.publicKey)
+  }
+
+  _encrypted(p: Packet): void {
+    const { from } = p
+    const plain = this._sessions.open(from, p.payload)
+    if (plain === null) {
+      // They hold a session we don't: one of us started afresh.
+      if (this._mesh.around(from) && !this._sessions.answering(from)) this._begin(from)
+      return
+    }
+    const found = inside.decodeInner(plain)
+    if (found === null) return
+    const { type, body } = found
+
+    if (type === inside.STATE) this._stated(from, body)
+    else if (type === inside.DELIVERED || type === inside.READ) {
+      this._arrived(from, b4a.toString(body))
+    } else if (type === inside.ROUTE_EXCHANGE) this._route(from, b4a.toString(body))
+    else if (type === inside.TEXT) this._private(p, body)
+    else if (type === inside.PRIVATE_FILE) this._file(p, body)
+  }
+
+  _stated(from: string, body: Uint8Array): void {
+    const state = inside.decodeState(body)
+    if (state === null) return
+    // Once more in answer, in case ours came before they could read it.
+    if (!this._can.has(from)) this._tell(from, inside.encodeInner(inside.STATE, this._state()))
+    this._can.set(from, state.can)
+
+    const noise = this._sessions.key(from)!
+    this._signers.delete(hex(noise))
+    this._signers.set(hex(noise), hex(state.sign))
+    while (this._signers.size > 500) this._signers.delete(this._signers.keys().next().value!)
+    this._mesh.prove(from, noise, state.sign)
+    for (const pending of [...this._pending]) {
+      if (pending.to === from && pending.tries === 0) this._try(pending)
+    }
+  }
+
+  // Only from the one it was sent to: anyone else naming it says nothing.
+  _arrived(from: string, id: string): void {
+    for (const pending of this._pending) {
+      const part = pending.to === from ? pending.parts.find((part) => part.id === id) : undefined
+      if (part === undefined) continue
+      part.arrived = true
+      if (!pending.parts.every((part) => part.arrived)) return
+      this._pending.splice(this._pending.indexOf(pending), 1)
+      this._settle(pending.sent, 'delivered', null)
+      return
+    }
+  }
+
+  _private(p: Packet, body: Uint8Array): void {
+    const said = inside.decodeText(body)
+    if (said === null) return
+    if (/^\[(UN)?FAVORITED\]/.test(said.text)) {
+      this._tell(p.from, inside.encodeInner(inside.DELIVERED, b4a.from(said.id)))
+      return this._route(p.from, said.text)
+    }
+    this._deliver(p, said.id, { ...this._words(p.from, said.text) })
+  }
+
+  _file(p: Packet, body: Uint8Array): void {
+    const file = inside.decodeFile(body)
+    if (file === null) return
+    const id = inside.fileId(p.from, this._mesh.me, file.name)
+    this._deliver(p, id, { text: '', file: shown(file) })
+  }
+
+  // A private message, said to have arrived each time it comes, as our last
+  // answer may be what was lost, but given to the app once.
+  _deliver(p: Packet, id: string | null, what: Record<string, unknown>): void {
+    if (id !== null) this._tell(p.from, inside.encodeInner(inside.DELIVERED, b4a.from(id)))
+    if (id !== null && !this._take(p.from + ':' + id)) return
+
+    const address = hex(this._sessions.key(p.from)!)
+    this.emit('message', {
+      via: this.name,
+      from: address,
+      to: this.address,
+      direct: true,
+      ...this._named(p.from),
+      ...(id === null ? {} : { id }),
+      written: Math.min(p.at, this.now()),
+      proof: { kind: 'key', key: address },
+      ...what
+    })
+  }
+
+  _public(p: Packet): void {
+    const person = this._mesh.people.get(p.from)!
+    const id = publicId(p)
+    const at = Math.min(p.at, this.now())
+    const old = p.answer || this.now() - at > OLD
+
+    let what: Record<string, unknown>
+    if (p.type === FILE) {
+      const file = inside.decodeFile(p.payload)
+      if (file === null) return
+      what = { text: '', file: shown(file) }
+    } else {
+      const text = b4a.toString(p.payload).trim()
+      if (text === '' || p.payload.byteLength > 16000) return
+      what = this._words(p.from, text)
+    }
+    // Those caught up on are counted by when they were sent.
+    if (!this._allowed(old ? p.from + '@' + Math.floor(at / MINUTE) : p.from)) return
+    if (!this._take(id)) return
+
+    const address = hex(person.noise)
+    this.emit('message', {
+      via: this.name,
+      from: address,
+      to: NEARBY,
+      ...this._named(p.from),
+      id,
+      written: at,
+      ...(old ? { old: true } : {}),
+      ...(person.proven ? { proof: { kind: 'key', key: address } } : {}),
+      ...what
+    })
+  }
+
+  // What was said, or done: Bitchat writes that as `* name does it *`.
+  _words(from: string, text: string): { text: string; action?: string } {
+    const name = this._mesh.people.get(from)?.name ?? ''
+    const start = `* ${name} `
+    if (name === '' || !text.startsWith(start) || !text.endsWith(' *')) return { text }
+    const action = text.slice(start.length, -2)
+    return action === '' ? { text } : { text: action, action }
+  }
+
+  _named(from: string): { name?: string } {
+    const name = this._mesh.people.get(from)?.name ?? ''
+    return name === '' ? {} : { name }
+  }
+
+  // The Nostr key they read, with proof it's theirs, or word that it's no
+  // longer for us.
+  _route(from: string, text: string): void {
+    const address = hex(this._sessions.key(from)!)
+    if (text.startsWith('[UNFAVORITED]')) {
+      this.emit('route', { from: address, nostr: null })
+      return
+    }
+    const nostr = bound(text, address)
+    if (nostr !== null) this.emit('route', { from: address, nostr })
+  }
+
+  _person(person: Person): void {
+    if (this._kept.has(person.id) && this._mesh.around(person.id)) this._prove(person.id)
+    for (const pending of this._pending) {
+      if (pending.to === person.id && pending.tries === 0) this._try(pending)
+    }
+  }
+
+  _prove(id: string): void {
+    const person = this._mesh.people.get(id)
+    if (person !== undefined && !person.proven) this._begin(id)
+  }
+
+  _known(noise: string, sign: string): void {
+    const key = b4a.from(noise, 'hex')
+    this._mesh.prove(idOf(key), key, b4a.from(sign, 'hex'))
+    this._mesh.people.get(idOf(key))!.at = -Infinity
+  }
+
+  _takesFiles(person: Person): boolean {
+    const can = this._can.get(person.id) ?? person.can ?? 0
+    return (can & inside.FILES) !== 0
+  }
+
+  // Whether it's new here; and from now on it isn't.
+  _take(id: string): boolean {
+    if (this._taken.has(id)) return false
+    this._taken.set(id, this.now())
+    if (this._taken.size > MOST_TAKEN) this._taken.delete(this._taken.keys().next().value!)
+    return true
+  }
+
+  _allowed(sender: string): boolean {
+    const now = this.now()
+    const recent = (all: number[]) => all.filter((at) => now - at < MINUTE)
+    this._counts = recent(this._counts)
+    const theirs = recent(this._senders.get(sender) ?? [])
+    if (this._counts.length >= this.limit || theirs.length >= this.each) return false
+    this._counts.push(now)
+    theirs.push(now)
+    this._senders.set(sender, theirs)
+    if (this._senders.size > 1000) {
+      for (const [key, all] of this._senders) {
+        if (recent(all).length === 0) this._senders.delete(key)
+      }
+    }
+    return true
+  }
+}
+
+function hex(bytes: Uint8Array): string {
+  return b4a.toString(bytes, 'hex')
+}
+
+function isKey(address: string): boolean {
+  return /^[0-9a-f]{64}$/.test(address)
+}
+
+function fail(sent: Sent, reason: string): Sent {
+  sent.state = 'failed'
+  sent.reason = reason
+  return sent
+}
+
+// What a public message goes by, the same on every phone.
+function publicId(p: Packet): string {
+  const text = p.type === MESSAGE ? b4a.toString(p.payload).trim() : hex(sha256(p.payload))
+  return hex(sha256(b4a.from(`${p.from}|${p.at}|${text}`))).slice(0, 32)
+}
+
+function uuid(): string {
+  const bytes = randomBytes(16)
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const all = hex(bytes).toUpperCase()
+  const at = [0, 8, 12, 16, 20, 32]
+  return at
+    .slice(1)
+    .map((end, i) => all.slice(at[i], end))
+    .join('-')
+}
+
+// The name Bitchat gives photos and recordings, which it goes by to show them
+// and to say they arrived. Any other file keeps its own.
+function named(file: { name: string; type: string; data: Uint8Array }, now: number): Attached {
+  const stamp = new Date(now).toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '_')
+  if (file.type === 'image/jpeg') return { ...file, name: `img_${stamp}_${uuid()}.jpg` }
+  if (file.type === 'audio/mp4') return { ...file, name: `voice_${stamp}_${uuid()}.m4a` }
+  return file
+}
+
+function shown(file: Attached): { name: string; type: string | null; data: Uint8Array } {
+  // Only its last part: a name is no place to put it.
+  const name = (file.name ?? '').split(/[/\\]/).pop()!
+  return { name: name === '' ? 'file' : name, type: file.type, data: file.data }
+}
+
+function tooLong(file: Attached, most: number): boolean {
+  if (file.data.byteLength === 0 || file.data.byteLength > most) return true
+  const p = packet(ENCRYPTED, '0'.repeat(16), inside.encodeFile(file), { to: '0'.repeat(16) })
+  return encode(p).byteLength + 64 > MOST_PIECES * PIECE
+}

@@ -21,6 +21,9 @@ export interface Caps {
   replicate: boolean
   // Practical largest payload in bytes.
   files: number
+  // Most bytes of a file sent as a message (`Outgoing.file`); absent where a
+  // message can't be one.
+  attached?: number
   // `native`: the network has them. `text`: sent as a written line.
   reactions: 'native' | 'text' | null
   replies: 'native' | 'text' | null
@@ -70,6 +73,9 @@ export interface Outgoing {
   // sent again. On Nostr it's then the same message, with the same id, for
   // whoever gets both.
   written?: number
+  // A photo, a recording or any other file, sent instead of `text`, on a
+  // carrier that takes one so, up to its `caps.attached` (lib/bitchat.ts).
+  file?: { name: string; type: string; data: Uint8Array }
   // For the app, not a person: sent instead of `text` by carriers whose
   // caps say `data`, and passed over by chat clients.
   data?: Data
@@ -140,6 +146,9 @@ export interface Incoming {
   // The message it answers, by its own such name, as its sender says: only a
   // claim, and it may be one never seen here.
   answering?: string
+  // The file it is, with empty `text`: see `Outgoing.file`. Its name and type
+  // are its sender's word, so look at what it holds before opening it.
+  file?: { name: string; type: string | null; data: Uint8Array }
   // The answers it takes, where it asks something: see `Outgoing.choices`.
   // Whoever answers sends one back as its text, `answering` this.
   choices?: string[]
