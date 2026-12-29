@@ -30,5 +30,13 @@ jobs:
     steps:
       - uses: holepunchto/actions/bare-base@d506e0e94a8b8f8284eefd8c7fb12a76116e0fd5 # v1
       - run: npm test
+      # The same on the Bare a phone has, older and stricter about modules.
+      - if: matrix.os == 'ubuntu-latest'
+        name: On a phone's Bare
+        run: |
+          npm install --prefix "$RUNNER_TEMP/phone" bare-runtime-linux-x64@1.38.0
+          export PATH="$RUNNER_TEMP/phone/node_modules/bare-runtime-linux-x64/bin:$PATH"
+          test "$(bare --version)" = v1.38.0
+          node_modules/.bin/brittle-bare test/*.ts
       - run: npm install --prefix cli
       - run: npm test --prefix cli
