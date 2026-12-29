@@ -151,9 +151,12 @@ interface Page {
   before: number
   until: number
   count: number
-  // As far down as it's read, and the date of the last of it.
+  // As far down as it goes: the oldest but one, and the oldest.
   oldest: number
+  lowest: number
+  // The date of the last one, and how many were newer than the one before.
   last: number
+  ups: number
 }
 
 interface Back {
@@ -617,7 +620,7 @@ export default class NostrCarrier extends EventEmitter {
     // From that second again, as some of it may be missing, unless that's all
     // there was.
     const next = oldest < until ? oldest : until - 1
-    return { id, before: before + 1, until: next, count: 0, oldest: Infinity, last: -Infinity }
+    return { ...firstPage(id), before: before + 1, until: next }
   }
 
   // Ask for what keys known since had sent, once it has served the rest. A wrap
@@ -692,8 +695,10 @@ export default class NostrCarrier extends EventEmitter {
   _pauseBack(relay: Relay): void {
     const { late, page } = relay.back!
     const before = late.until
-    // All of it the same second, and maybe not all there is: that second again.
-    if (page.oldest < page.until) this._keepPlace(relay.back!)
+    // Cut short, that's how far it was read only if the newest came first, and only
+    // enough of it says so.
+    const sorted = page.count >= LONG && page.ups < page.count / 4
+    if (sorted && page.oldest < page.until) this._keepPlace(relay.back!)
     if (late.until !== before) relay.pause = this.pause
     this._endBack(relay)
     relay.later = setTimeout(() => {
@@ -1056,19 +1061,21 @@ function isWrap(event: any, to: string): event is Event {
   )
 }
 
-// One more of an answer, whatever it is. They come newest first, so the last says
-// how far it's read; the last two, as one that's only being passed on may come
-// between, with any date.
+// One more of an answer, whatever it is. How far down that goes is by the oldest
+// but one, as one that's only being passed on may come between, with any date.
 function count(page: Page, event: any): void {
   page.count++
   const at = event?.created_at
   if (!Number.isSafeInteger(at)) return
-  page.oldest = Math.max(page.last, at)
+  if (at > page.last) page.ups++
   page.last = at
+  page.oldest = Math.min(page.oldest, Math.max(page.lowest, at))
+  page.lowest = Math.min(page.lowest, at)
 }
 
 function firstPage(id: string): Page {
-  return { id, before: 0, until: Infinity, count: 0, oldest: Infinity, last: -Infinity }
+  const none = { count: 0, oldest: Infinity, lowest: Infinity, last: Infinity, ups: 0 }
+  return { id, before: 0, until: Infinity, ...none }
 }
 
 // The words it goes out as: an action the way chat clients write one.

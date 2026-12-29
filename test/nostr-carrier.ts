@@ -1157,6 +1157,37 @@ test('nothing passed on while looking back has it skip what is between', async (
   t.alike(got, ['between'])
 })
 
+test('a stray before a refusal, or an answer the oldest first, loses nothing', async (t) => {
+  const c = clock(1_700_000_000_000)
+  const me = keys()
+  const ana = keys()
+  const relay = new FakeRelay()
+  const now = Math.floor(c.now() / 1000)
+  relay.inject(wrapAt(ana, me.pub, 'between', now - 5 * DAY))
+  for (let i = 0; i < 100; i++) relay.inject(junk(me.pub, 1, now - 4 * DAY + i)[0])
+  const known = (pub: string) => pub === ana.pub
+  const opts = { now: c.now, known, strangerLimit: 0, since: now, pause: 1 }
+  const carrier = new NostrCarrier(me.secret, opts)
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m.text))
+  const socket = relay.connect()
+  const write = socket.write.bind(socket)
+  let asked = 0
+  socket.write = (data) => {
+    if (!data.startsWith('["REQ","dm-again-') || ++asked !== 1) return write(data)
+    const id = JSON.parse(data)[1]
+    socket.raw(JSON.stringify(['EVENT', id, junk(me.pub, 1, now - 20 * DAY)[0]]))
+    socket.raw(JSON.stringify(['CLOSED', id, 'error: busy']))
+    return true
+  }
+  carrier.attach(relay.url, socket)
+  await settle()
+  carrier.again([ana.pub])
+  for (let i = 0; i < 10 && Object.keys(carrier.toJSON().again!).length > 0; i++) await settle()
+  t.alike(got, ['between'])
+  t.ok(asked <= 4, 'in ' + asked)
+})
+
 test('a relay that never comes back is not kept for', async (t) => {
   const c = clock(1_700_000_000_000)
   const state = { since: null, relays: { 'wss://gone.test': null }, seen: [] }
