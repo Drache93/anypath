@@ -8,7 +8,7 @@ const KEEP_ALIVE = 5000
 // an Error whose `cause` is the one thrown, so a bug can still be found.
 //
 // It covers what Protomux catches, not what Hypercore does by itself: for
-// that, an app replaces safety-catch (README.md, Staying up).
+// that, an app replaces safety-catch (docs/api.md, Staying up).
 class Mux extends Protomux {
   _safeDestroy(err: unknown): void {
     this.destroy(refused(err))
