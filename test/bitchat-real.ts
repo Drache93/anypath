@@ -1,3 +1,4 @@
+import EventEmitter from 'bare-events'
 import '#nostr-globals'
 import test from 'brittle'
 import b4a from 'b4a'
@@ -252,7 +253,133 @@ test('strangers’ private messages are only so many a minute', async (t) => {
   const a = air.phone(1, 'ana')
   const b = air.phone(2, 'boris')
   await air.meet(a, b)
-  for (let i = 0; i < 50; i++) a.carrier.send(to(b), { text: 'n' + i })
+  for (let i = 0; i < 150; i++) a.carrier.send(to(b), { text: 'n' + i })
+  await air.settle(200)
+  t.is(b.messages.length, 120)
+})
+
+test('several long private messages at once all arrive', async (t) => {
+  const air = new Air()
+  const a = air.phone(1, 'ana')
+  const b = air.phone(2, 'boris')
+  await air.meet(a, b)
+  const all = [1, 2, 3].map((i) => a.carrier.send(to(b), { text: (i + 'word ').repeat(650) }))
+  await air.wait(5)
+  t.alike(
+    all.map((s) => s.state),
+    ['delivered', 'delivered', 'delivered']
+  )
+})
+
+test('a file finds someone who moved to another phone’s side', async (t) => {
+  const air = new Air()
+  const a = air.phone(1, 'ana')
+  const b = air.phone(2, 'boris')
+  const x = air.phone(3, 'x')
+  const y = air.phone(4, 'y')
+  await air.meet(b, x)
+  await air.meet(b, y)
+  const [end] = await air.meet(a, x)
+  await air.wait(25)
+  a.carrier.send(to(b), { text: 'hello' })
+  await air.wait(5)
+  end.close()
+  await air.meet(a, y)
+  await air.wait(25)
+  const file = { name: 'x', type: 'image/jpeg', data: b4a.alloc(3000, 1) }
+  const sent = b.carrier.send(to(a), { text: '', file })
+  await air.settle(200)
+  await air.wait(5)
+  t.is(sent.state, 'delivered')
+})
+
+test('what will not open cannot keep a file from arriving', async (t) => {
+  const air = new Air()
+  const a = air.phone(1, 'ana')
+  const b = air.phone(2, 'boris')
+  const [end] = await air.meet(a, b)
+  a.carrier.send(to(b), { text: 'x' })
   await air.settle()
-  t.is(b.messages.length, 30)
+  const eve = stranger(air, a)
+
+  // Twenty pieces a second.
+  const held: (() => void)[] = []
+  const send = end.send.bind(end)
+  end.send = (bytes) => {
+    if (bytes.byteLength < 400) return send(bytes)
+    return new Promise<void>((resolve) => held.push(() => resolve(send(bytes))))
+  }
+  const file = { name: 'x', type: 'image/jpeg', data: b4a.alloc(100000, 1) }
+  const sent = a.carrier.send(to(b), { text: '', file })
+  let made = 0
+  let session = a.carrier._sessions.current(id(b))
+  for (let i = 0; i < 90; i++) {
+    const at = air.clock.now()
+    await eve.end.send(encode(packet(ENCRYPTED, id(b), b4a.alloc(64, i), { to: id(a), at })))
+    for (let n = 0; n < 20; n++) {
+      for (let w = 0; w < 5 && held.length === 0; w++) await air.settle(1)
+      held.shift()?.()
+    }
+    air.clock.tick(1000)
+    for (const { carrier } of air.phones) carrier.tick()
+    if (a.carrier._sessions.current(id(b)) !== session) made++
+    session = a.carrier._sessions.current(id(b))
+  }
+  t.ok(made <= 2)
+  t.is(sent.state, 'delivered')
+  t.is(b.messages.filter((m) => m.file !== undefined).length, 1)
+})
+
+test('a file on a link that hangs fails in the end', async (t) => {
+  const air = new Air()
+  const a = air.phone(1, 'ana')
+  const b = air.phone(2, 'boris')
+  const [end] = await air.meet(a, b)
+  a.carrier.send(to(b), { text: 'x' })
+  await air.settle()
+  end.send = () => new Promise(() => {})
+  const file = { name: 'x', type: 'image/jpeg', data: b4a.alloc(3000, 1) }
+  const sent = a.carrier.send(to(b), { text: '', file })
+  await air.wait(11 * 60)
+  t.is(sent.state, 'failed')
+  t.is(sent.reason, 'NOT_SENT')
+})
+
+test('phones behind one shared link hear each other through us', async (t) => {
+  const air = new Air()
+  const a = air.phone(1, 'ana')
+  const b = air.phone(2, 'boris')
+  const c = air.phone(3, 'vera')
+  const [toA, fromA] = link()
+  const [toC, fromC] = link()
+  // Ours: what either writes comes out of it, and both get what it sends.
+  const all: any = new EventEmitter()
+  all.max = 509
+  all.shared = true
+  all.send = async (bytes: Uint8Array) => {
+    await Promise.all([toA.send(bytes), toC.send(bytes)])
+  }
+  toA.on('data', (bytes: any) => all.emit('data', bytes))
+  toC.on('data', (bytes: any) => all.emit('data', bytes))
+  a.carrier.add(fromA)
+  b.carrier.add(all)
+  await air.settle()
+  c.carrier.add(fromC)
+  all.emit('joined')
+  await air.wait(5)
+
+  a.carrier.send(near, { text: 'all of you' })
+  await air.settle()
+  t.is(b.messages.length, 1)
+  t.is(c.messages[0].text, 'all of you')
+  t.is(a.messages.length, 0)
+  t.is(b.carrier.whose(all), null)
+  t.is(a.carrier.whose(fromA), b.carrier.address)
+
+  const file = { name: 'x', type: 'image/jpeg', data: b4a.alloc(3000, 1) }
+  const sent = a.carrier.send(to(c), { text: '', file })
+  await air.settle(200)
+  await air.wait(5)
+  t.is(sent.state, 'delivered')
+  t.is(c.messages.at(-1)!.file!.data.byteLength, 3000)
 })

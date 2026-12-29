@@ -20,7 +20,7 @@ interface Slot {
   asked: number
   // Begun by them, and by which link: more than one, as anyone can begin one
   // in their name, and only so many by each, so none crowds out another's.
-  answering: { handshake: Handshake; via: unknown }[]
+  answering: { handshake: Handshake; via: unknown; at: number }[]
   heard: number
   current: Session | null
   since: number
@@ -162,7 +162,8 @@ export class Sessions {
     }
     const slot = this._slot(peer)
     slot.heard = now
-    slot.answering.push({ handshake, via })
+    slot.answering = slot.answering.filter((a) => now - a.at < PATIENCE)
+    slot.answering.push({ handshake, via, at: now })
     const theirs = slot.answering.filter((a) => a.via === via)
     if (theirs.length > ANSWERING) slot.answering.splice(slot.answering.indexOf(theirs[0]), 1)
     return { answer, ready: false }

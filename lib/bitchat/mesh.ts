@@ -32,6 +32,10 @@ import { ask, decodeAsk, has, idOf as packetId } from './sync.ts'
 export interface BitchatLink extends EventEmitter {
   // Most bytes it takes at a time.
   readonly max: number
+  // Several phones are at its end, all given what's sent and nobody said which
+  // wrote: what one says is passed back on it for the others. It emits
+  // `joined` as each comes.
+  readonly shared?: boolean
   send(bytes: Uint8Array): Promise<void> | void
 }
 
@@ -176,6 +180,11 @@ export class Mesh extends EventEmitter {
     return [...this._links.values()].some((l) => l.peer === id)
   }
 
+  // Who's at the other end, once they've said so.
+  whose(link: BitchatLink): string | null {
+    return this._links.get(link)?.peer ?? null
+  }
+
   around(id: string): boolean {
     const person = this.people.get(id)
     return person !== undefined && this.now() - person.at < AROUND
@@ -189,6 +198,10 @@ export class Mesh extends EventEmitter {
   add(link: BitchatLink): void {
     const ondata = (bytes: any) => this._ondata(linked, bytes)
     const onclose = () => this.remove(link)
+    const onjoined = () => {
+      linked.next = Math.min(linked.next, this.now() + SYNC_FIRST)
+      this._announceOn([linked])
+    }
     const linked: Linked = {
       link,
       reader: new Reader({ now: this.now }),
@@ -207,10 +220,12 @@ export class Mesh extends EventEmitter {
       off: () => {
         link.off('data', ondata)
         link.off('close', onclose)
+        link.off('joined', onjoined)
       }
     }
     link.on('data', ondata)
     link.on('close', onclose)
+    link.on('joined', onjoined)
     this._links.set(link, linked)
     this._announceOn([linked])
     this.emit('update')
@@ -478,6 +493,7 @@ export class Mesh extends EventEmitter {
     const latest = this._announcements.get(from)
     if (latest === undefined || b4a.toString(latest.id, 'hex') !== id) return
     if (linked.peer === from) return
+    if (linked.link.shared === true) return
     linked.peer = from
     if (this.now() - linked.told >= LEAST_ANNOUNCE) {
       linked.told = this.now()
@@ -510,15 +526,17 @@ export class Mesh extends EventEmitter {
     this._waiting.delete(id)
   }
 
-  // Every link but the one it came by. Files to one person go by theirs alone,
+  // Every link but the one it came by, unless others are on that too. Files to one person go by theirs alone,
   // where there's one, as on every link they'd be too much: any said to be
-  // theirs, and the one their own words came by.
+  // theirs, and the one their own words came by, as saying so proves nothing.
   _towards(p: Packet, except: Linked | null): Linked[] {
-    const links = [...this._links.values()].filter((l) => l !== except && l.peer !== p.from)
+    const links = [...this._links.values()].filter(
+      (l) => (l !== except || l.link.shared === true) && l.peer !== p.from
+    )
     if (p.to === null) return links
-    const theirs = links.filter((l) => l.peer === p.to || this._ways.get(p.to!) === l)
     const long = p.type === FRAGMENT || p.payload.byteLength > 1024
-    return long && theirs.length > 0 ? theirs : links
+    if (!long || !links.some((l) => l.peer === p.to)) return links
+    return links.filter((l) => l.peer === p.to || this._ways.get(p.to!) === l)
   }
 
   _broadcast(p: Packet): Promise<boolean> {

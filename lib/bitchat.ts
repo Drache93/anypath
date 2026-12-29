@@ -56,6 +56,7 @@ const CAN = inside.FILES | inside.FILE_RECEIPTS
 const TICK_AGAIN = 10000
 const NO_SESSION = 30000
 const NO_ANSWER = 60000
+const NEVER_WENT = 10 * 60000
 const MOST_TRIES = 3
 const MOST_WAITING = 200
 const TAKEN_FOR = 7 * 60 * 60000
@@ -65,8 +66,9 @@ const FAILURES = 3
 const OLD_EACH = 200
 const OLD_LINK = 1500
 // Private messages a minute from someone the app doesn't know.
-const PRIVATE_EACH = 30
-const PRIVATE_LINK = 120
+// A long one is many, and goes up to three times.
+const PRIVATE_EACH = 120
+const PRIVATE_LINK = 300
 const OLD = 2 * 60000
 const MINUTE = 60000
 
@@ -214,20 +216,32 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     this._mesh.remove(link)
   }
 
+  // The address of who's at a link's other end, once they've said so on it:
+  // two links to one person are one too many.
+  whose(link: BitchatLink): string | null {
+    const id = this._mesh.whose(link)
+    const person = id === null ? undefined : this._mesh.people.get(id)
+    return person === undefined ? null : hex(person.noise)
+  }
+
   // To call every second while it's on.
   tick(): void {
     this._mesh.tick()
     const now = this.now()
     for (const pending of [...this._pending]) {
-      if (pending.going) continue
+      if (pending.going) {
+        // A link that hangs without closing.
+        if (now - pending.went > NEVER_WENT) this._fail(pending, 'NOT_SENT')
+        continue
+      }
       const waited = now - pending.since
       if (pending.tries === 0) {
         if (waited > NO_SESSION) {
           this._fail(pending, this._sessions.ready(pending.to) ? 'NO_FILES' : 'NO_ANSWER')
         } else this._try(pending)
       } else if (waited > NO_ANSWER) this._fail(pending, 'NO_ANSWER')
-      else if (!pending.file && now - pending.went > TICK_AGAIN && pending.tries < MOST_TRIES) {
-        this._try(pending)
+      else if (now - pending.went > TICK_AGAIN && pending.tries < MOST_TRIES) {
+        if (!pending.file || this._lost(pending)) this._try(pending)
       }
     }
   }
@@ -398,21 +412,30 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     pending.went = this.now()
     pending.tries++
     pending.session = this._sessions.current(to)
-    const { session } = pending
     const left = pending.parts.filter((part) => !part.arrived)
     const all = left.map((part) => this._tell(to, part.body))
     if (!pending.file) return
     pending.going = true
     Promise.all(all).then((went) => {
-      // Sent again meanwhile, in a new session: this one no longer matters.
-      if (pending.session !== session || !this._pending.includes(pending)) return
+      if (!this._pending.includes(pending)) return
       pending.going = false
-      if (went.includes(false)) return this._fail(pending, 'NOT_SENT')
+      if (went.includes(false)) {
+        // Cut off with the session it went in: they may be back by another link.
+        if (this._lost(pending) && pending.tries < MOST_TRIES) return this._try(pending)
+        return this._fail(pending, 'NOT_SENT')
+      }
+      pending.went = this.now()
       // Whether one with no name for both ends arrived is never said.
       if (this._answered(pending)) return
       this._pending.splice(this._pending.indexOf(pending), 1)
       this._settle(pending.sent, 'sent', null)
     })
+  }
+
+  // Whether it went in a session since replaced: they may have started afresh
+  // and not been able to read it.
+  _lost(pending: Pending): boolean {
+    return pending.session !== this._sessions.current(pending.to)
   }
 
   _answered(pending: Pending): boolean {
@@ -462,7 +485,7 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     if (!ready) return
 
     this._can.delete(p.from)
-    this._failed.delete(p.from)
+    this._opened(p.from)
     this._mesh.heard(p.from, via)
     this._tell(p.from, inside.encodeInner(inside.STATE, this._state()))
     for (const pending of [...this._pending]) {
@@ -481,7 +504,7 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
       this._unopened(from)
       return
     }
-    this._failed.delete(from)
+    this._opened(from)
     this._mesh.heard(from, via)
     const found = inside.decodeInner(plain)
     if (found === null) return
@@ -510,6 +533,12 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     this._begin(from)
   }
 
+  // When we last began anew stays, or what won't open could make us each time.
+  _opened(from: string): void {
+    const failed = this._failed.get(from)
+    if (failed !== undefined) failed.count = 0
+  }
+
   _stated(from: string, body: Uint8Array): void {
     const state = inside.decodeState(body)
     if (state === null) return
@@ -524,9 +553,10 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     this._mesh.prove(from, noise, state.sign)
     for (const pending of [...this._pending]) {
       // One that went in the session before is likely lost with it. It goes
-      // by the same name, so it isn't shown twice.
-      const lost = pending.session !== this._sessions.current(from)
-      if (pending.to === from && pending.file && lost) this._try(pending)
+      // by the same name, so it isn't shown twice. One still going out is
+      // left to: it may be read all the same, and twice at once is slower.
+      if (pending.to !== from || !pending.file || pending.going) continue
+      if (this._lost(pending) && pending.tries < MOST_TRIES) this._try(pending)
     }
   }
 
