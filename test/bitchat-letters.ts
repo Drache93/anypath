@@ -51,4 +51,7 @@ test('what is no letter says nothing', (t) => {
   t.is(letters.read('bitchat1:'), null)
   t.is(letters.read('bitchat1:AAAA'), null)
   t.is(letters.isLetter('hello'), false)
+  for (const bad of ['!', '=', 'A', 'A B C D', 'AAAA====AAAA']) {
+    t.is(letters.read('bitchat1:' + bad), null, bad)
+  }
 })

@@ -1224,14 +1224,94 @@ test('a message from Bitchat comes in once, and those we know are told so', asyn
   t.is(later.length, 0, 'nor in the next run')
 })
 
-test('one that arrived after a restart is told by its id', async (t) => {
+test('one that arrived after a restart is told by its id, once all of it did', async (t) => {
+  const { c, relay, carrier, me } = await setup()
+  const lena = bitchat(relay, me.pub)
+  carrier.bitchat = () => true
+  const sent = carrier.send(peer({ nostr: [lena.pub] }), { text: 'x '.repeat(200) })
+  await settle()
+
+  const again = new NostrCarrier(me.secret, { now: c.now, state: carrier.toJSON() })
+  const arrived: any[] = []
+  again.on('arrived', (from: any, ref: any) => arrived.push([from, ref]))
+  again.attach(relay.url, relay.connect())
+  const [first, last] = lena.got()
+  t.is(last.id, sent.ref)
+  lena.arrived(last.id)
+  lena.arrived(last.id)
+  bitchat(relay, me.pub).arrived(first.id)
+  await settle()
+  t.is(arrived.length, 0)
+  lena.arrived(first.id)
+  await settle()
+  t.alike(arrived, [[lena.pub, sent.ref]])
+})
+
+test('sent again as written then, it goes to Bitchat under the same ids', async (t) => {
+  const { c, relay, carrier, me } = await setup()
+  const lena = bitchat(relay, me.pub)
+  carrier.bitchat = () => true
+  const to = peer({ nostr: [lena.pub] })
+  const out = { text: 'x '.repeat(200), written: c.now() - 60_000 }
+  t.is(carrier.send(to, out).ref, carrier.ref(to, out))
+  carrier.send(to, out)
+  await settle()
+  const ids = lena.got().map((l) => l.id)
+  t.alike(ids.slice(0, 2), ids.slice(2))
+  t.unlike(carrier.send(to, { text: 'hi' }).ref, carrier.send(to, { text: 'hi' }).ref)
+})
+
+test('parts for Bitchat are dated in order, within the day iPhones take', async (t) => {
+  const { c, relay, carrier, me } = await setup()
+  const { secret, pub } = keys()
+  carrier.bitchat = () => true
+  const dates = () =>
+    relay.events.splice(0).map((e) => letters.open(secret, e).created_at - c.now() / 1000)
+  carrier.send(peer({ nostr: [pub] }), { text: 'x '.repeat(300) })
+  await settle()
+  t.alike(dates(), [-2, -1, 0])
+  const DAYS = 3 * DAY * 1000
+  carrier.send(peer({ nostr: [pub] }), { text: 'x '.repeat(200), written: c.now() - DAYS })
+  await settle()
+  t.alike(dates(), [-23 * 3600, -23 * 3600 + 1])
+  t.ok(me)
+})
+
+test('Bitchat gets no blank part, and nothing far too long', async (t) => {
   const { relay, carrier, me } = await setup()
   const lena = bitchat(relay, me.pub)
-  const arrived: string[][] = []
-  carrier.on('arrived', (from: any, ref: any) => arrived.push([from, ref]))
-  lena.arrived('FROM-BEFORE')
+  carrier.bitchat = () => true
+  const to = peer({ nostr: [lena.pub] })
+  carrier.send(to, { text: 'a' + '\n'.repeat(700) + 'b' })
   await settle()
-  t.alike(arrived, [[lena.pub, 'FROM-BEFORE']])
+  t.is(lena.got().filter((l) => l.text.trim() === '').length, 0)
+  t.is(carrier.send(to, { text: ' ' }).reason, 'EMPTY')
+  t.is(carrier.send(to, { text: 'x'.repeat(16000) }).reason, 'TOO_LONG')
+  t.is(carrier.fits(lena.pub, 'x'.repeat(16000)), false)
+  t.is(carrier.fits(lena.pub, 'x'.repeat(4000)), true)
+})
+
+test("a stranger's word that things arrived never pushes out what was taken", async (t) => {
+  const { relay, carrier, me } = await setup()
+  const lena = bitchat(relay, me.pub)
+  const oto = bitchat(relay, me.pub)
+  carrier.known = (pub) => pub === lena.pub
+  lena.say('ID-1', 'hello')
+  oto.say('ID-2', 'hello')
+  await settle()
+  const before = carrier.toJSON().seen.length
+  oto.arrived('ID-3')
+  oto.say('ID-2', 'hello')
+  await settle()
+  t.is(carrier.toJSON().seen.length, before)
+})
+
+test('a letter that is not one is passed over', async (t) => {
+  const { relay, carrier, me } = await setup()
+  carrier.on('message', () => t.fail('shown'))
+  relay.inject(nip17.wrapEvent(keys().secret, { publicKey: me.pub }, 'bitchat1:!'))
+  await settle()
+  t.is(carrier.state, 'on')
 })
 
 test('being made a favourite on Bitchat shows as nothing', async (t) => {

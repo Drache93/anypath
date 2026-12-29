@@ -62,7 +62,14 @@ export function isLetter(content: string): boolean {
 
 // What a letter says, or null for one that says nothing we know of.
 export function read(content: string): Letter | null {
-  const p = decode(bytesOf(content.slice(PREFIX.length)))
+  let bytes: Uint8Array
+  try {
+    // Bare throws on what isn't base64.
+    bytes = bytesOf(content.slice(PREFIX.length))
+  } catch {
+    return null
+  }
+  const p = decode(bytes)
   if (p === null || p.type !== ENCRYPTED) return null
   const said = inside.decodeInner(p.payload)
   if (said === null) return null

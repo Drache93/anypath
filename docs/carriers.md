@@ -61,7 +61,7 @@ Options:
 - `pages` (4): how many answers to ask a relay for when it holds more for you than it gives at once.
 - `only(pub)`: the only relays that what you send someone may go to, or `null` for any. While none of those is on, `reaches` says `maybe` and `send` fails with `RELAY_OFFLINE`. Two people can keep to a relay of their own this way.
 - `too(pub)`: relays that get a copy besides. One taking it doesn't make a message `sent`.
-- `bitchat(pub)`: whether someone reads with Bitchat, as someone met on its mesh does. They're written to in Bitchat's own way, which every version of it reads: a long text in parts, with nothing beside it. It says what arrived, so those get as far as `delivered`.
+- `bitchat(pub)`: whether someone reads with Bitchat, as someone met on its mesh does. They're written to in Bitchat's own way, which every version of it reads: a long text in up to 20 parts, with nothing beside it. It says what arrived, so those get as far as `delivered`.
 - `aside(url)`: keep a relay for those `only` names it for. It brings in what it holds for you, and nothing you send anyone else goes there.
 
 Besides `send`:
@@ -75,7 +75,7 @@ A message that waited, or is sent again, should go with `written` (ms), when it 
 
 What people send from Bitchat is read like any other message, its `id` the one Bitchat gave it, the same if it also came close by. Those `known` says yes to are told it arrived.
 
-Events besides a carrier's own: `arrived (from, ref)` when something sent to Bitchat before a restart arrived, by the `ref` it was sent with (anyone can say so of anything, so look for it among what you sent them); `refused (url, reason, was)` when a relay won't serve you, `skipped (url)` when it holds more than was asked for, and `reading (url)` when it's asked for older messages.
+Events besides a carrier's own: `arrived (from, ref)` when something sent to Bitchat before a restart all arrived, by the `ref` it was sent with; `refused (url, reason, was)` when a relay won't serve you, `skipped (url)` when it holds more than was asked for, and `reading (url)` when it's asked for older messages.
 
 ## Bitchat places
 
