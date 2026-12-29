@@ -1,5 +1,4 @@
 import EventEmitter from 'bare-events'
-import { randomBytes } from '@noble/hashes/utils.js'
 import b4a from 'b4a'
 import { idOf, keys } from './bitchat/keys.ts'
 import type { Keys } from './bitchat/keys.ts'
@@ -10,6 +9,7 @@ import type { Packet } from './bitchat/packet.ts'
 import * as inside from './bitchat/payloads.ts'
 import type { Attached } from './bitchat/payloads.ts'
 import { bind, bound } from './bitchat/route.ts'
+import { uuid } from './bitchat/uuid.ts'
 import { Sessions } from './bitchat/sessions.ts'
 import { sha256 } from '@noble/hashes/sha2.js'
 import type { Caps, Carrier, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
@@ -789,18 +789,6 @@ function fail(sent: Sent, reason: string): Sent {
 function publicId(p: Packet): string {
   const text = p.type === MESSAGE ? b4a.toString(p.payload).trim() : hex(sha256(p.payload))
   return hex(sha256(b4a.from(`${p.from}|${p.at}|${text}`))).slice(0, 32)
-}
-
-function uuid(): string {
-  const bytes = randomBytes(16)
-  bytes[6] = (bytes[6] & 0x0f) | 0x40
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const all = hex(bytes).toUpperCase()
-  const at = [0, 8, 12, 16, 20, 32]
-  return at
-    .slice(1)
-    .map((end, i) => all.slice(at[i], end))
-    .join('-')
 }
 
 // The name Bitchat gives photos and recordings, which it goes by to show them

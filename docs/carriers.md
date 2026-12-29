@@ -61,6 +61,7 @@ Options:
 - `pages` (4): how many answers to ask a relay for when it holds more for you than it gives at once.
 - `only(pub)`: the only relays that what you send someone may go to, or `null` for any. While none of those is on, `reaches` says `maybe` and `send` fails with `RELAY_OFFLINE`. Two people can keep to a relay of their own this way.
 - `too(pub)`: relays that get a copy besides. One taking it doesn't make a message `sent`.
+- `bitchat(pub)`: whether someone reads with Bitchat, as someone met on its mesh does. They're written to in Bitchat's own way, which every version of it reads: a long text in parts, with nothing beside it. It says what arrived, so those get as far as `delivered`.
 - `aside(url)`: keep a relay for those `only` names it for. It brings in what it holds for you, and nothing you send anyone else goes there.
 
 Besides `send`:
@@ -72,7 +73,9 @@ Besides `send`:
 
 A message that waited, or is sent again, should go with `written` (ms), when it was first written: it keeps its date and its `id`, so whoever gets it twice can tell. Incoming messages carry `written`, never later than now, to show; `signed`, the same date as its writer signed it, for an app that acts on messages and should refuse old and future ones; `relay`, where the first copy came from; and `old`, if a relay was holding it from before it was connected.
 
-Events besides a carrier's own: `refused (url, reason, was)` when a relay won't serve you, `skipped (url)` when it holds more than was asked for, and `reading (url)` when it's asked for older messages.
+What people send from Bitchat is read like any other message, its `id` the one Bitchat gave it, the same if it also came close by. Those `known` says yes to are told it arrived.
+
+Events besides a carrier's own: `arrived (from, ref)` when something sent to Bitchat before a restart arrived, by the `ref` it was sent with (anyone can say so of anything, so look for it among what you sent them); `refused (url, reason, was)` when a relay won't serve you, `skipped (url)` when it holds more than was asked for, and `reading (url)` when it's asked for older messages.
 
 ## Bitchat places
 
@@ -103,7 +106,7 @@ Relays pass these messages on without keeping them, so there's no history. Some 
 - `limit` (300) and `each` (30) are the public lines a minute let in by one link, and from one person.
 - `keep(addresses)` names the people the app knows. They're asked to prove who they are when near, and aren't limited.
 - `whose(link)` says who seems to be at a link's other end: a hint, as anyone can play back what another said.
-- `share(address, secret)` tells someone the Nostr key you read, and `route` says theirs, so you can go on writing once apart.
+- `share(address, secret)` tells someone the Nostr key you read, and `route` says theirs, so you can go on writing once apart, over [Nostr](#nostr) with `bitchat`.
 
 A private message is `delivered` once their app says so. A public one ends `sent`. What someone says in private is proven theirs by their key (`proof`); what they say to everyone is only once they've shown, in private, which key they sign with.
 
