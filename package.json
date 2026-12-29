@@ -1,7 +1,7 @@
 {
   "name": "anypath",
   "version": "0.1.0",
-  "description": "Every way a device can reach someone: LoRa, IRC, Hyperswarm, Bluetooth and sound, and which to use for a message",
+  "description": "Reach someone by LoRa, Bluetooth, the internet, Nostr, IRC, ntfy or sound, through one library",
   "type": "module",
   "exports": {
     "./package": "./package.json",
