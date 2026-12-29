@@ -248,6 +248,20 @@ test('photos and files: to everyone, and to one person who has said they open th
   t.is(a.carrier.send(near, { text: '', file: most }).reason, null)
 })
 
+test('turned off, what was still on its way has failed', async (t) => {
+  const air = new Air()
+  const a = air.phone(1, 'ana')
+  const b = air.phone(2, 'boris')
+  await air.meet(a, b)
+  // It hears nothing back.
+  b.carrier.stop()
+  const sent = a.carrier.send(to(b), { text: 'there?' })
+  t.is(sent.state, 'sending')
+  a.carrier.stop()
+  t.is(sent.state, 'failed')
+  t.is(sent.reason, 'BITCHAT_OFFLINE')
+})
+
 test('no file goes to an app that has not said it opens them', async (t) => {
   const air = new Air()
   const a = air.phone(1, 'ana')
