@@ -77,6 +77,11 @@ Don't relitigate these without the user.
 | `lib/log.ts`          | `LogCarrier`: a conversation as a set of replicated Hypercores, one per device in it                                                  |
 | `lib/wave.ts`         | Sound: broadcast, Morse and a small-core replicator                                                                                   |
 | `lib/history.ts`      | `Recorder` (a device's carriers into its own core) and `RemoteCarrier` (another device's carrier, read from its core)                 |
+| `docs/api.md`         | `AnyPath`, events, delivery states, writing a carrier                                                                                 |
+| `docs/carriers.md`    | Each carrier: how it works, its options and limits                                                                                    |
+| `docs/messages.md`    | What a message carries besides its text                                                                                               |
+| `docs/trust.md`       | Who can read a message, and what proves who sent it                                                                                   |
+| `docs/rooms.md`       | Rooms: what a group shares, and how                                                                                                   |
 | `docs/history.md`     | History from trusted devices, then trusted contacts: design and trust rules                                                           |
 | `test/`               | brittle tests, one file per module; `test/fake.ts` holds the fakes, `test/bitchat/` Bitchat's own examples and the air between phones |
 | `modules.d.ts`        | Types for dependencies that have none                                                                                                 |
@@ -90,7 +95,8 @@ Don't relitigate these without the user.
 - **Formatting:** `prettier-config-holepunch` and `lunte`.
 - **Dependencies match npm:** versions from `npm view <name> version`, never from memory.
 - **Conventional Commits** for messages and branch names (`feat(lora): ...`, `fix/irc-rename`).
-- **A new carrier** implements `Carrier`, gets a subpath export in `package.json`, a section in the README and its own test file.
+- **A new carrier** implements `Carrier`, gets a subpath export in `package.json`, a row in the README's table, a section in `docs/carriers.md` and its own test file.
+- **The README is for someone new:** short, in plain words, every claim true of the code. How things work and every option go in `docs/`.
 
 ## Running
 

@@ -1,6 +1,7 @@
 import test from 'brittle'
 import b4a from 'b4a'
 import EventEmitter from 'bare-events'
+import AnyPath from '../index.ts'
 import WaveCarrier from '../lib/wave.ts'
 import type { Incoming, Sent } from '../lib/types.ts'
 import { peer } from './fake.ts'
@@ -268,4 +269,15 @@ test('peers: sound has none to list', (t) => {
   const carrier = new WaveCarrier({ broadcast: new FakeSender() })
 
   t.alike(carrier.peers(), [])
+})
+
+test('a message for one person is never played to the room', (t) => {
+  const broadcast = new FakeSender()
+  const paths = new AnyPath([new WaveCarrier({ broadcast })])
+
+  const sent = paths.send(peer({ lora: ['!a7c3e91f'] }), { text: 'only for you' })
+
+  t.is(sent.state, 'failed')
+  t.is(sent.reason, 'ROOM_ONLY')
+  t.alike(broadcast.sent, [])
 })

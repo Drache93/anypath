@@ -2,11 +2,39 @@
 
 Most paths keep nothing for you. An IRC server without `chathistory` forgets a line once it has passed, a Meshtastic radio holds only a few packets, and a phone asleep in a pocket misses whatever was said meanwhile. The fix here is peer to peer: a device you trust that stayed on records what it saw, and your other devices read that record when they come back. First your own devices, then trusted contacts, for conversations you shared with them.
 
+## Using it
+
+Each device writes what it hears to a list of its own, a Hypercore, and copies the others'. The app opens these from its own Corestore, with JSON values, and replicates them between its devices.
+
+```js
+import { Recorder, RemoteCarrier } from 'anypath/history'
+
+// On the phone. piHistory: what the Pi heard. myOutbox: what this phone asks the Pi to do.
+const remote = new RemoteCarrier('irc via pi', 'irc', piHistory, myOutbox, {
+  self: 'phone',
+  caps: new IrcCarrier().caps // until the Pi says its own
+})
+const paths = new AnyPath([new IrcCarrier(), remote])
+const recorder = new Recorder(paths, myHistory) // what this phone hears
+recorder.follow(piOutbox, 'pi', done) // do what the Pi asks, with this phone's carriers
+
+paths.on('message', (msg) => {}) // heard here or by the Pi, once; msg.at says when, if the Pi did
+await remote.query('whois', 'ana') // asked by the Pi: { ok: true, value } or { ok: false, reason }
+```
+
+The Pi does the same the other way round: a `Recorder` of its own that follows the phone's outbox. Without it nothing asked of the Pi gets done.
+
+The recorder's `done (device, index)` event says how far an outbox was read. Save the number and pass it as `done` next run (0 the first time), or everything asked before is sent again.
+
+`remote` is one more way to send, by way of the Pi. Save its `read` event's number and pass it as `start` next run. `remote.close()` stops reading a device that's no longer yours.
+
+Not recorded: what you send yourself over IRC or that fails at once, incoming LoRa messages, which don't come through `AnyPath` yet (see [api.md](api.md#events)), and messages that carry an `at` date, such as private ntfy's and a shared log's.
+
 ## Step 1: your own devices
 
 "I have data on a key; peers may have more." Every device keeps its own history core and replicates the others'. History is all of them together.
 
-- **`Recorder`** (`lib/history.ts`), on every device, appends to that device's own core everything its own carriers do: each message that comes in, dated; each send and how it went; and each change in a carrier's state, caps and peers (at most once per `every`). What came from another device isn't recorded again, since it's in that device's core already.
+- **`Recorder`** (`lib/history.ts`), on every device, appends to that device's own core what its own carriers do: each message that comes in, dated; each send that changes later or that another device asked for, and how it went; and each change in a carrier's state, caps and peers (at most once per `every`). What came from another device isn't recorded again, since it's in that device's core already.
 - **Replication fills the gaps.** A device that was away reads each other device's core from where it stopped, as replication brings it. Nothing is replayed or fetched from the network, and no device is special: one that stays on, a Raspberry Pi say, just has fewer gaps. It can also hold every core for the others the way a blind peer does.
 - **`RemoteCarrier`**: another device's carrier, as a path of this one's (`irc via pi`). It reads that device's core and emits its messages with `at` set to when they were said. Its state, caps and peers are that carrier's. What it sends goes into this device's outbox, the other device's `Recorder` sends it with the carrier it holds, and the result comes back in its core. Its `network` (`irc`) is the carrier it stands for: it reads those addresses, and its messages carry that `via`. Started again from where it stopped, it takes its state from the last record of that carrier before there, so a restart doesn't forget the carrier is on. `query` asks a question of that carrier (IRC's `whois`) the same way: a `Query` in the outbox, shaped so an older device skips it, and an `answer` record back, matched by id; only while the other device can be reached, and it gives up after `timeout`.
 - **Every path stays usable everywhere.** A device keeps its own carriers next to the remote ones, and `AnyPath` routes over whichever is up. An IRC nick allows one connection, so whichever device holds it hears IRC and records it, and the others send through it while they can't connect themselves.

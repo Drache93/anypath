@@ -121,6 +121,13 @@ export default class WaveCarrier extends EventEmitter {
       return sent
     }
 
+    // Everyone in earshot would hear what was meant for one person.
+    if (!peer.channel) {
+      sent.state = 'failed'
+      sent.reason = 'ROOM_ONLY'
+      return sent
+    }
+
     if (b4a.byteLength(out.text) > this.caps.text) {
       sent.state = 'failed'
       sent.reason = 'TOO_LONG'
