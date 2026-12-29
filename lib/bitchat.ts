@@ -205,6 +205,8 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     this._mesh.leave()
     this._on = false
     for (const id of this._mesh.people.keys()) this._over(id)
+    // Nothing more can be heard about these.
+    for (const pending of [...this._pending]) this._fail(pending, 'BITCHAT_OFFLINE')
     this.emit('update')
   }
 
