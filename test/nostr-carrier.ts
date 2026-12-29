@@ -1015,8 +1015,8 @@ test('a relay that was away is asked when it is next on, after a restart too', a
   const write = socket.write.bind(socket)
   let busy = true
   socket.write = (data) => {
-    if (!busy || !data.startsWith('["REQ","dm-again"')) return write(data)
-    socket.raw(JSON.stringify(['CLOSED', 'dm-again', 'rate-limited: slow down']))
+    if (!busy || !data.startsWith('["REQ","dm-again-')) return write(data)
+    socket.raw(JSON.stringify(['CLOSED', JSON.parse(data)[1], 'rate-limited: slow down']))
     return true
   }
   next.attach(relay.url, socket)
@@ -1069,13 +1069,18 @@ test('looking back for one person loses nobody else', async (t) => {
 
   // It never ends its answer, and has what comes next in that first.
   const write = socket.write.bind(socket)
-  socket.write = (data) => data.startsWith('["REQ","dm-again"') || write(data)
+  let id = ''
+  socket.write = (data) => {
+    if (!data.startsWith('["REQ","dm-again-')) return write(data)
+    id = JSON.parse(data)[1]
+    return true
+  }
   carrier.again([ana.pub])
-  socket.raw(JSON.stringify(['EVENT', 'dm-again', theirs]))
+  socket.raw(JSON.stringify(['EVENT', id, theirs]))
   const live = wrapAt(oto, me.pub, 'just now', now)
   const hers = wrapAt(ana, me.pub, 'me too', now)
-  socket.raw(JSON.stringify(['EVENT', 'dm-again', live]))
-  socket.raw(JSON.stringify(['EVENT', 'dm-again', hers]))
+  socket.raw(JSON.stringify(['EVENT', id, live]))
+  socket.raw(JSON.stringify(['EVENT', id, hers]))
   a.inject(live)
   await settle()
   carrier.attach(b.url, b.connect())
@@ -1103,8 +1108,8 @@ test('under more than is read at once, or refused, it goes on from there', async
   const write = socket.write.bind(socket)
   let asked = 0
   socket.write = (data) => {
-    if (!data.startsWith('["REQ","dm-again"') || ++asked !== 2) return write(data)
-    socket.raw(JSON.stringify(['CLOSED', 'dm-again', 'rate-limited: slow down']))
+    if (!data.startsWith('["REQ","dm-again-') || ++asked !== 2) return write(data)
+    socket.raw(JSON.stringify(['CLOSED', JSON.parse(data)[1], 'rate-limited: slow down']))
     return true
   }
   carrier.attach(relay.url, socket)
@@ -1114,6 +1119,42 @@ test('under more than is read at once, or refused, it goes on from there', async
   t.alike(got, ['under it all'])
   await settle()
   t.alike(carrier.toJSON().again, {})
+})
+
+test('nothing passed on while looking back has it skip what is between', async (t) => {
+  const c = clock(1_700_000_000_000)
+  const me = keys()
+  const ana = keys()
+  const relay = new FakeRelay()
+  relay.most = 60
+  const now = Math.floor(c.now() / 1000)
+  relay.inject(wrapAt(ana, me.pub, 'between', now - 5 * DAY))
+  for (const event of junk(me.pub, 150, now)) relay.inject(event)
+  const known = (pub: string) => pub === ana.pub
+  const carrier = new NostrCarrier(me.secret, { now: c.now, known, strangerLimit: 0, since: now })
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m.text))
+  const socket = relay.connect()
+  const write = socket.write.bind(socket)
+  const [stray] = junk(me.pub, 1, now - 20 * DAY)
+  let last = ''
+  socket.write = (data) => {
+    if (data.startsWith('["REQ","dm-again-')) {
+      // Late words of the answer before, and one in the middle of this one.
+      if (last !== '') {
+        socket.raw(JSON.stringify(['EVENT', last, stray]))
+        socket.raw(JSON.stringify(['EOSE', last]))
+      }
+      last = JSON.parse(data)[1]
+      socket.raw(JSON.stringify(['EVENT', last, stray]))
+    }
+    return write(data)
+  }
+  carrier.attach(relay.url, socket)
+  await settle()
+  carrier.again([ana.pub])
+  for (let i = 0; i < 10 && got.length === 0; i++) await settle()
+  t.alike(got, ['between'])
 })
 
 test('a relay that never comes back is not kept for', async (t) => {

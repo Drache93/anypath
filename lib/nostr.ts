@@ -151,7 +151,9 @@ interface Page {
   before: number
   until: number
   count: number
+  // As far down as it's read, and the date of the last of it.
   oldest: number
+  last: number
 }
 
 interface Back {
@@ -615,7 +617,7 @@ export default class NostrCarrier extends EventEmitter {
     // From that second again, as some of it may be missing, unless that's all
     // there was.
     const next = oldest < until ? oldest : until - 1
-    return { id, before: before + 1, until: next, count: 0, oldest: Infinity }
+    return { id, before: before + 1, until: next, count: 0, oldest: Infinity, last: -Infinity }
   }
 
   // Ask for what keys known since had sent, once it has served the rest. A wrap
@@ -630,7 +632,7 @@ export default class NostrCarrier extends EventEmitter {
     }
     this._late.set(relay.url, all)
     const [late] = all
-    const page = firstPage(this._subId + '-again')
+    const page = firstPage(this._backId())
     page.until = late.until ?? Infinity
     const timer = setTimeout(() => this._pauseBack(relay), PATIENCE)
     const keys = new Set(late.keys)
@@ -638,25 +640,37 @@ export default class NostrCarrier extends EventEmitter {
     this._request(relay, page, this._month())
   }
 
+  // Each answer's own, so that nothing left of another counts towards it.
+  _backId(): string {
+    return this._subId + '-again-' + this._nextId++
+  }
+
+  // As long as it keeps coming, it's waited for.
+  _patientBack(relay: Relay): void {
+    clearTimeout(relay.back!.timer)
+    relay.back!.timer = setTimeout(() => this._pauseBack(relay), PATIENCE)
+  }
+
+  // From as far as it was read, whether or not it was all of an answer.
+  _keepPlace({ late, page }: Back): void {
+    if (page.oldest === Infinity) return
+    late.until = page.oldest < page.until ? page.oldest : page.until - 1
+  }
+
   _lookedBack(relay: Relay): void {
     const { late, page } = relay.back!
-    relay.pause = this.pause
     if (page.count >= LONG && page.oldest !== Infinity) {
-      const older = this._older(page, page.id)
-      late.until = page.oldest < page.until ? page.oldest : page.until - 1
+      const older = this._older(page, this._backId())
       // More than is read at once: from there, in a while.
-      if (older === null) {
-        this._pauseBack(relay)
-        return
-      }
-      clearTimeout(relay.back!.timer)
-      relay.back!.timer = setTimeout(() => this._pauseBack(relay), PATIENCE)
+      this._keepPlace(relay.back!)
+      relay.pause = this.pause
+      if (older === null) return this._pauseBack(relay)
+      relay.socket.write(JSON.stringify(['CLOSE', page.id]))
+      this._patientBack(relay)
       relay.back!.page = older
       this._request(relay, older, this._month())
       return
     }
-    // Nothing in a long answer said how old it was, so there's no going on.
-    if (page.count >= LONG) this.emit('skipped', relay.url)
     this._endBack(relay)
     this._late.set(
       relay.url,
@@ -664,6 +678,8 @@ export default class NostrCarrier extends EventEmitter {
     )
     // Those known while it answered are asked for next.
     this._lookBack(relay)
+    // Nothing in a long answer said how old it was, so there's no going on.
+    if (page.count >= LONG) this.emit('skipped', relay.url)
     this.emit('update')
   }
 
@@ -674,6 +690,11 @@ export default class NostrCarrier extends EventEmitter {
   }
 
   _pauseBack(relay: Relay): void {
+    const { late, page } = relay.back!
+    const before = late.until
+    // All of it the same second, and maybe not all there is: that second again.
+    if (page.oldest < page.until) this._keepPlace(relay.back!)
+    if (late.until !== before) relay.pause = this.pause
     this._endBack(relay)
     relay.later = setTimeout(() => {
       relay.later = null
@@ -716,7 +737,10 @@ export default class NostrCarrier extends EventEmitter {
     if (size > MAX_FRAME) {
       // One of its answers all the same, for telling if there may be more.
       if (!relay.on) relay.page.count++
-      else if (relay.back !== null) relay.back.page.count++
+      else if (relay.back !== null) {
+        relay.back.page.count++
+        this._patientBack(relay)
+      }
       return
     }
 
@@ -742,6 +766,7 @@ export default class NostrCarrier extends EventEmitter {
       this._event(relay, b)
     } else if (type === 'EVENT' && relay.back !== null && a === relay.back.page.id) {
       count(relay.back.page, b)
+      this._patientBack(relay)
       this._event(relay, b, relay.back)
     }
   }
@@ -1031,15 +1056,19 @@ function isWrap(event: any, to: string): event is Event {
   )
 }
 
-// One more of an answer, whatever it is.
+// One more of an answer, whatever it is. They come newest first, so the last says
+// how far it's read; the last two, as one that's only being passed on may come
+// between, with any date.
 function count(page: Page, event: any): void {
   page.count++
   const at = event?.created_at
-  if (Number.isSafeInteger(at) && at < page.oldest) page.oldest = at
+  if (!Number.isSafeInteger(at)) return
+  page.oldest = Math.max(page.last, at)
+  page.last = at
 }
 
 function firstPage(id: string): Page {
-  return { id, before: 0, until: Infinity, count: 0, oldest: Infinity }
+  return { id, before: 0, until: Infinity, count: 0, oldest: Infinity, last: -Infinity }
 }
 
 // The words it goes out as: an action the way chat clients write one.
