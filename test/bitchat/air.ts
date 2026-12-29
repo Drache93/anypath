@@ -53,7 +53,7 @@ export interface Phone {
   carrier: BitchatCarrier
   messages: Incoming[]
   sent: Sent[]
-  routes: { from: string; nostr: string | null }[]
+  routes: { from: string; nostr: string | null; signed: boolean }[]
 }
 
 // Several phones and the air between them, on one clock.

@@ -32,6 +32,23 @@ export function bind(keys: Keys, secret: Uint8Array): string {
   return START + [npub, ...parts].join(':')
 }
 
+// The same as Bitchat on Android says and reads it: the key alone, which only
+// their word says is theirs.
+export function name(secret: Uint8Array): string {
+  return START + nip19.npubEncode(b4a.toString(schnorr.getPublicKey(secret), 'hex'))
+}
+
+// The Nostr key in one said that way; null in any other.
+export function named(text: string): string | null {
+  if (!text.startsWith(START)) return null
+  try {
+    const found = nip19.decode(text.slice(START.length).trim())
+    return found.type === 'npub' ? found.data : null
+  } catch {
+    return null
+  }
+}
+
 // The Nostr key in what someone told us, if they hold it and it names the
 // very key they're talking to us with; else null.
 export function bound(text: string, noise: string): string | null {

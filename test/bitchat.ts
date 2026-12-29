@@ -1,6 +1,7 @@
 import '#nostr-globals'
 import test from 'brittle'
 import b4a from 'b4a'
+import * as nip19 from 'nostr-tools/nip19'
 import * as pure from 'nostr-tools/pure'
 import AnyPath from '../index.ts'
 import { NEARBY } from '../lib/bitchat.ts'
@@ -328,7 +329,11 @@ test('the Nostr key someone gives is only taken with proof it is theirs', async 
   const sent = a.carrier.share(b.carrier.address, secret)
   await air.settle()
   t.is(sent.state, 'delivered')
-  t.alike(b.routes, [{ from: a.carrier.address, nostr: pure.getPublicKey(secret) }])
+  const nostr = pure.getPublicKey(secret)
+  // Said both ways, for iPhones and for Android; either can be all there is.
+  t.is(b.routes.length, 2)
+  t.ok(b.routes.every((r) => r.from === a.carrier.address && r.nostr === nostr))
+  t.ok(b.routes.some((r) => r.signed) && b.routes.some((r) => !r.signed))
   t.is(b.messages.length, 0)
 
   // Said again by someone else, it names a key that isn't theirs.
@@ -338,8 +343,18 @@ test('the Nostr key someone gives is only taken with proof it is theirs', async 
   const stolen = bind.bind(keys(b4a.alloc(32, 1)), secret)
   c.carrier.send(to(b), { text: stolen })
   await air.settle()
-  t.is(b.routes.length, 1)
+  t.is(b.routes.length, 2)
   t.is(bind.bound('[FAVORITED]:nonsense', a.carrier.address), null)
+
+  // As Android says it.
+  c.carrier.send(to(b), { text: '[FAVORITED]:' + nip19.npubEncode(nostr) })
+  c.carrier.send(to(b), { text: '[FAVORITED]:' })
+  c.carrier.send(to(b), { text: '[UNFAVORITED]:' })
+  await air.settle()
+  t.alike(b.routes.slice(2), [
+    { from: c.carrier.address, nostr, signed: false },
+    { from: c.carrier.address, nostr: null, signed: false }
+  ])
 })
 
 test('people the app knows are asked to prove themselves when near', async (t) => {

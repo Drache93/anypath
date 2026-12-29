@@ -807,7 +807,7 @@ export default class NostrCarrier extends EventEmitter {
       ...(relay.on ? {} : { old: true }),
       ...(id === undefined ? {} : { id })
     }
-    if (letter !== null) this.emit('message', { ...came, text: letter.text })
+    if (letter !== null) this.emit('message', { ...came, text: letter.text, bitchat: true })
     else if (type !== undefined && type !== null) {
       const data = { type, body: rumor.content }
       this.emit('message', { ...came, text: '', data })

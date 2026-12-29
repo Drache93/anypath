@@ -8,7 +8,7 @@ import { ENCRYPTED, FILE, HANDSHAKE, MESSAGE, encode, packet } from './bitchat/p
 import type { Packet } from './bitchat/packet.ts'
 import * as inside from './bitchat/payloads.ts'
 import type { Attached } from './bitchat/payloads.ts'
-import { bind, bound } from './bitchat/route.ts'
+import * as route from './bitchat/route.ts'
 import { uuid } from './bitchat/uuid.ts'
 import { Sessions } from './bitchat/sessions.ts'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -313,7 +313,6 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
   // can write to it when we're apart: what adding a favourite does there. It
   // makes the two keys one person to them, so only when the user says so.
   share(address: string, secret: Uint8Array): Sent {
-    const text = bind(this._keys, secret)
     const sent: Sent = {
       id: this._nextId++,
       via: this.name,
@@ -324,7 +323,10 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
       next: []
     }
     if (!this.live()) return fail(sent, 'BITCHAT_OFFLINE')
-    const parts = [this._part(inside.TEXT, uuid(), text)]
+    // An iPhone takes only the signed one, and Android only the key alone; each
+    // passes over the other, whichever comes first.
+    const said = [route.bind(this._keys, secret), route.name(secret)]
+    const parts = said.map((text) => this._part(inside.TEXT, uuid(), text))
     return this._queue(sent, idOf(b4a.from(address, 'hex')), parts, false)
   }
 
@@ -666,16 +668,17 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     return name === '' ? {} : { name }
   }
 
-  // The Nostr key they read, with proof it's theirs, or word that it's no
-  // longer for us.
+  // The Nostr key they read, or word that it's no longer for us. `signed`: with
+  // proof it's theirs, which Bitchat on Android doesn't give.
   _route(from: string, text: string): void {
     const address = hex(this._sessions.key(from)!)
     if (text.startsWith('[UNFAVORITED]')) {
-      this.emit('route', { from: address, nostr: null })
+      this.emit('route', { from: address, nostr: null, signed: false })
       return
     }
-    const nostr = bound(text, address)
-    if (nostr !== null) this.emit('route', { from: address, nostr })
+    const proven = route.bound(text, address)
+    const nostr = proven ?? route.named(text)
+    if (nostr !== null) this.emit('route', { from: address, nostr, signed: proven !== null })
   }
 
   _person(person: Person): void {

@@ -1349,5 +1349,5 @@ test("newer Bitchats' letters in a standard wrap are read too", async (t) => {
   const text = letters.writeText('ID-1', 'hello', Date.now())
   relay.inject(nip17.wrapEvent(lena.secret, { publicKey: me.pub }, text))
   await settle()
-  t.alike([got[0].text, got[0].id], ['hello', 'ID-1'])
+  t.alike([got[0].text, got[0].id, got[0].bitchat], ['hello', 'ID-1', true])
 })
