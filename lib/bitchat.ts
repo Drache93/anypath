@@ -1,5 +1,4 @@
 import EventEmitter from 'bare-events'
-import { randomBytes } from '@noble/hashes/utils.js'
 import b4a from 'b4a'
 import { idOf, keys } from './bitchat/keys.ts'
 import type { Keys } from './bitchat/keys.ts'
@@ -9,7 +8,8 @@ import { ENCRYPTED, FILE, HANDSHAKE, MESSAGE, encode, packet } from './bitchat/p
 import type { Packet } from './bitchat/packet.ts'
 import * as inside from './bitchat/payloads.ts'
 import type { Attached } from './bitchat/payloads.ts'
-import { bind, bound } from './bitchat/route.ts'
+import * as route from './bitchat/route.ts'
+import { uuid } from './bitchat/uuid.ts'
 import { Sessions } from './bitchat/sessions.ts'
 import { sha256 } from '@noble/hashes/sha2.js'
 import type { Caps, Carrier, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
@@ -92,6 +92,12 @@ interface Part {
   id: string | null
   body: Uint8Array
   arrived: boolean
+}
+
+// The short form of someone's key that packets on the mesh carry, and what
+// they write over Nostr too (`Incoming.bitchat`).
+export function meshId(address: string): string {
+  return idOf(b4a.from(address, 'hex'))
 }
 
 export interface BitchatState {
@@ -254,7 +260,7 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
   // prove who they are when they're near, so what they say to everyone is
   // known to be theirs.
   keep(addresses: string[]): void {
-    this._kept = new Set(addresses.filter(isKey).map((a) => idOf(b4a.from(a, 'hex'))))
+    this._kept = new Set(addresses.filter(isKey).map((a) => meshId(a)))
     this._mesh.pin([...this._kept])
     for (const id of this._kept) if (this._mesh.around(id)) this._prove(id)
   }
@@ -267,7 +273,7 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     const address = peer.addresses[this.name]?.[0]
     if (address === undefined || !this.live()) return 'no'
     if (address === NEARBY) return 'now'
-    return isKey(address) && this._mesh.around(idOf(b4a.from(address, 'hex'))) ? 'now' : 'no'
+    return isKey(address) && this._mesh.around(meshId(address)) ? 'now' : 'no'
   }
 
   peers(): Seen[] {
@@ -313,7 +319,6 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
   // can write to it when we're apart: what adding a favourite does there. It
   // makes the two keys one person to them, so only when the user says so.
   share(address: string, secret: Uint8Array): Sent {
-    const text = bind(this._keys, secret)
     const sent: Sent = {
       id: this._nextId++,
       via: this.name,
@@ -324,8 +329,11 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
       next: []
     }
     if (!this.live()) return fail(sent, 'BITCHAT_OFFLINE')
-    const parts = [this._part(inside.TEXT, uuid(), text)]
-    return this._queue(sent, idOf(b4a.from(address, 'hex')), parts, false)
+    // An iPhone takes only the signed one, and Android only the key alone; each
+    // passes over the other, whichever comes first.
+    const said = [route.bind(this._keys, secret), route.name(secret)]
+    const parts = said.map((text) => this._part(inside.TEXT, uuid(), text))
+    return this._queue(sent, meshId(address), parts, false)
   }
 
   toJSON(): BitchatState {
@@ -666,16 +674,17 @@ export default class BitchatCarrier extends EventEmitter implements Carrier {
     return name === '' ? {} : { name }
   }
 
-  // The Nostr key they read, with proof it's theirs, or word that it's no
-  // longer for us.
+  // The Nostr key they read, or word that it's no longer for us. `signed`: with
+  // proof it's theirs, which Bitchat on Android doesn't give.
   _route(from: string, text: string): void {
     const address = hex(this._sessions.key(from)!)
     if (text.startsWith('[UNFAVORITED]')) {
-      this.emit('route', { from: address, nostr: null })
+      this.emit('route', { from: address, nostr: null, signed: false })
       return
     }
-    const nostr = bound(text, address)
-    if (nostr !== null) this.emit('route', { from: address, nostr })
+    const proven = route.bound(text, address)
+    const nostr = proven ?? route.named(text)
+    if (nostr !== null) this.emit('route', { from: address, nostr, signed: proven !== null })
   }
 
   _person(person: Person): void {
@@ -789,18 +798,6 @@ function fail(sent: Sent, reason: string): Sent {
 function publicId(p: Packet): string {
   const text = p.type === MESSAGE ? b4a.toString(p.payload).trim() : hex(sha256(p.payload))
   return hex(sha256(b4a.from(`${p.from}|${p.at}|${text}`))).slice(0, 32)
-}
-
-function uuid(): string {
-  const bytes = randomBytes(16)
-  bytes[6] = (bytes[6] & 0x0f) | 0x40
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const all = hex(bytes).toUpperCase()
-  const at = [0, 8, 12, 16, 20, 32]
-  return at
-    .slice(1)
-    .map((end, i) => all.slice(at[i], end))
-    .join('-')
 }
 
 // The name Bitchat gives photos and recordings, which it goes by to show them

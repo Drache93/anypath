@@ -163,6 +163,12 @@ export interface Incoming {
   old?: boolean
   // On Nostr, the relay the first copy came from.
   relay?: string
+  // On Nostr, that it was written with Bitchat, or to be read by it: who they
+  // say they are on its mesh, as `meshId` (lib/bitchat.ts) has it for a key
+  // there. Said by the Nostr key that `proof` names, so where that mesh key
+  // named this Nostr key too (`route`), they're one person's. Made up in what
+  // an app with this library sends.
+  bitchat?: string
   // What proved who sent it, where something did: the key that signed it or
   // that only the sender could write with, or the account the server says
   // sent it. Absent when the carrier can't tell: the name is only a claim.

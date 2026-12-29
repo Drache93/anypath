@@ -1,10 +1,16 @@
 import '#nostr-globals'
+import { hmac } from '@noble/hashes/hmac.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { randomBytes } from '@noble/hashes/utils.js'
 import EventEmitter from 'bare-events'
 import b4a from 'b4a'
 import * as pure from 'nostr-tools/pure'
 import * as nip17 from 'nostr-tools/nip17'
 import * as nip42 from 'nostr-tools/nip42'
 import * as nip59 from 'nostr-tools/nip59'
+import * as letters from './bitchat/letters.ts'
+import { split, MOST_TEXT } from './bitchat/payloads.ts'
+import { uuid } from './bitchat/uuid.ts'
 import { DATA, besideOf, compose, typeOf } from './seal.ts'
 import type { Event } from 'nostr-tools/pure'
 import type { Caps, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
@@ -49,6 +55,20 @@ const LONG = 50
 const PAGES = 4
 // How long it gets for each, and to ask who we are once it said it must know.
 const PATIENCE = 10_000
+// Messages from Bitchat remembered by their sender's id for them: one it has
+// no word of comes again in a new wrap, for a day.
+const LETTERS = 2000
+const LETTERS_FOR = 7 * 24 * 60 * 60_000
+// Sent to Bitchat, waiting to hear they arrived.
+const MOST_WAITING = 500
+// A longer text would be a flood of events to a relay.
+const MOST_PARTS = 20
+// iPhones pass over what says it was written over a day ago, so it says less
+// than that, with time left to be fetched (seconds).
+const LATEST = 12 * 60 * 60
+// Both take what's dated this far ahead.
+const AHEAD = 10 * 60
+
 // The date of a message far out of a calendar's reach isn't one (ms).
 const FOREVER = 8.64e15
 
@@ -61,6 +81,12 @@ export interface NostrState {
   relays?: Record<string, number | null>
   // Wrap ids, each with when it says it was made (seconds).
   seen: [string, number][]
+  // Messages from Bitchat taken, by sender and their id for it, each with
+  // when it came (ms).
+  letters?: [string, number][]
+  // What Bitchat hasn't said arrived: its `Sent.ref`, who to, when it was sent
+  // (ms), and the parts still to come.
+  waiting?: [string, string, number, string[]][]
 }
 
 // The slice of a WebSocket the carrier uses: text frames out, frames in.
@@ -106,8 +132,25 @@ interface Page {
 
 interface Pending {
   sent: Sent
-  // Relays yet to answer.
+  // Relays yet to answer, for each of its wraps.
   left: number
+  // Wraps no relay has taken yet: one, or one for each part.
+  parts: Set<string>
+}
+
+interface Part {
+  id: string
+  text: string
+}
+
+// One sent to Bitchat, in parts, that hasn't all arrived.
+interface Waiting {
+  to: string
+  at: number
+  // The parts still to arrive.
+  left: Set<string>
+  // Null for one sent in an earlier run.
+  sent: Sent | null
 }
 
 // Nostr direct messages (NIP-17) over relays: each message is a gift wrap
@@ -127,7 +170,13 @@ interface Pending {
 // the message name the same author. Strangers (anyone `known` says no to)
 // get `strangerLimit` messages a minute; the rest are dropped.
 //
-// Events: update, sent (Sent), message (Incoming), refused (url, reason, was)
+// Someone the app says reads with Bitchat (`bitchat`) is written to the way all
+// its versions read, a long text in parts, and it says what arrived:
+// `delivered`. Such messages are always read, and those we know are told theirs
+// arrived.
+//
+// Events: update, arrived (from, ref) when one sent in an earlier run did, by
+// its `Sent.ref`, sent (Sent), message (Incoming), refused (url, reason, was)
 // when a relay stays connected but won't serve us, `was` if it did until now:
 // it's off until the app attaches it again. skipped (url) when a relay holds
 // more for us than we asked it for, and the oldest weren't read. reading (url)
@@ -144,6 +193,8 @@ export default class NostrCarrier extends EventEmitter {
   too: (pub: string) => string[]
   // Whether a relay is for those `only` names it for, and nobody else.
   aside: (url: string) => boolean
+  // Whether someone reads with Bitchat.
+  bitchat: (pub: string) => boolean
   strangerLimit: number
   pages: number
   publicKey: string
@@ -151,6 +202,11 @@ export default class NostrCarrier extends EventEmitter {
   _secret: Uint8Array
   _relays: Map<string, Relay>
   _pending: Map<string, Pending>
+  // By `Sent.ref`.
+  _waiting: Map<string, Waiting>
+  _letters: Map<string, number>
+  // The last date a letter to each went with (seconds).
+  _dated: Map<string, number>
   // Wraps taken, with when each says it was made (never later than now).
   _ids: Map<string, number>
   // Wraps dropped this run, and not saved: strangers' over the limit, and
@@ -172,6 +228,7 @@ export default class NostrCarrier extends EventEmitter {
       only?: (pub: string) => string[] | null
       too?: (pub: string) => string[]
       aside?: (url: string) => boolean
+      bitchat?: (pub: string) => boolean
       strangerLimit?: number
       // How many answers to ask a relay for that holds more for us than it
       // gives at once. What's older than those isn't read.
@@ -192,6 +249,7 @@ export default class NostrCarrier extends EventEmitter {
     this.only = opts.only ?? (() => null)
     this.too = opts.too ?? (() => [])
     this.aside = opts.aside ?? (() => false)
+    this.bitchat = opts.bitchat ?? (() => false)
     this.strangerLimit = opts.strangerLimit ?? 10
     this.pages = opts.pages ?? PAGES
     this.publicKey = pure.getPublicKey(secret)
@@ -199,6 +257,12 @@ export default class NostrCarrier extends EventEmitter {
     this._secret = secret
     this._relays = new Map()
     this._pending = new Map()
+    this._waiting = new Map()
+    for (const [ref, to, at, left] of opts.state?.waiting ?? []) {
+      this._waiting.set(ref, { to, at, left: new Set(left), sent: null })
+    }
+    this._letters = new Map(opts.state?.letters)
+    this._dated = new Map()
     this._ids = new Map(opts.state?.seen)
     this._dropped = new Set()
     // A saved `since` never asks from later than two days ago, whatever
@@ -225,7 +289,12 @@ export default class NostrCarrier extends EventEmitter {
       .filter(([, at]) => at >= oldest)
       .sort((a, b) => b[1] - a[1])
       .slice(0, KEEP)
-    return { since: this._since, relays: Object.fromEntries(this._sinces), seen }
+    const letters = [...this._letters].filter(([, at]) => this.now() - at < LETTERS_FOR)
+    const waiting = [...this._waiting]
+      .filter(([, w]) => this.now() - w.at < LETTERS_FOR)
+      .map(([ref, w]): [string, string, number, string[]] => [ref, w.to, w.at, [...w.left]])
+    const relays = Object.fromEntries(this._sinces)
+    return { since: this._since, relays, seen, letters, waiting }
   }
 
   get state(): CarrierState {
@@ -321,27 +390,75 @@ export default class NostrCarrier extends EventEmitter {
     sent.address = keys[0]
     // Data is sealed like a message, as application data (NIP-78), which
     // chat clients pass over.
-    const rumor = this._rumor(sent.address, out)
-    const wrap = this._wrap(rumor, sent.address)
-    const frame = JSON.stringify(['EVENT', wrap])
+    const theirs = data === null && this.bitchat(sent.address)
+    const cut = theirs ? this._parts(sent.address, out) : []
+    if (theirs && cut.length === 0) return fail(sent, 'EMPTY')
+    if (cut.length > MOST_PARTS) return fail(sent, 'TOO_LONG')
+    const wraps = theirs ? this._letter(sent, cut, out.written) : [this._own(sent, out)]
+    const frames = wraps.map((wrap) => JSON.stringify(['EVENT', wrap]))
     // They'd refuse it unread, as we do.
-    if (b4a.byteLength(frame) > MAX_FRAME - AROUND) return fail(sent, 'TOO_LONG')
-    sent.ref = rumor.id
-    for (const relay of others) relay.socket.write(frame)
+    if (frames.some((frame) => b4a.byteLength(frame) > MAX_FRAME - AROUND)) {
+      return fail(sent, 'TOO_LONG')
+    }
+    for (const relay of others) for (const frame of frames) relay.socket.write(frame)
     // It may reach them by a copy, but nothing says it does.
     if (relays.length === 0) return fail(sent, 'RELAY_OFFLINE')
-    this._pending.set(wrap.id, { sent, left: relays.length })
+    const parts = new Set(wraps.map((wrap) => wrap.id))
+    const pending = { sent, left: relays.length * wraps.length, parts }
+    for (const wrap of wraps) this._pending.set(wrap.id, pending)
     for (const relay of relays) {
-      relay.waiting.add(wrap.id)
-      relay.socket.write(frame)
+      for (const wrap of wraps) relay.waiting.add(wrap.id)
+      for (const frame of frames) relay.socket.write(frame)
     }
     return sent
+  }
+
+  _own(sent: Sent, out: Outgoing): Event {
+    const rumor = this._rumor(sent.address!, out)
+    sent.ref = rumor.id
+    return this._wrap(rumor, sent.address!)
+  }
+
+  // The same for Bitchat, which reads only short ones: a wrap for each part,
+  // each dated after the last, as it shows them by date.
+  _letter(sent: Sent, parts: Part[], when?: number): Event[] {
+    const to = sent.address!
+    sent.ref = parts.at(-1)!.id
+    sent.as = 'text'
+
+    const now = Math.floor(this.now() / 1000)
+    const written = Math.floor((when ?? this.now()) / 1000)
+    const after = Math.min((this._dated.get(to) ?? 0) + 1, now + AHEAD - parts.length)
+    const at = Math.max(Math.min(written, now), now - LATEST, after)
+    this._dated.set(to, at + parts.length - 1)
+    // Sent again, what arrived already may never be said again.
+    const left = this._waiting.get(sent.ref)?.left ?? new Set(parts.map((part) => part.id))
+    this._waiting.set(sent.ref, { to, at: this.now(), left, sent })
+    if (this._waiting.size > MOST_WAITING) {
+      this._waiting.delete(this._waiting.keys().next().value!)
+    }
+    return parts.map(({ id, text }, i) =>
+      letters.seal(this._secret, to, letters.writeText(id, text, (at + i) * 1000), at + i)
+    )
+  }
+
+  // A long text in parts. Each has the same id however often it's sent, when
+  // it says when it was written: it's all Bitchat has to tell a copy by.
+  _parts(to: string, out: Outgoing): Part[] {
+    const which = out.written ?? b4a.toString(randomBytes(16), 'hex')
+    return split(said(out), MOST_TEXT)
+      .filter((text) => text.trim() !== '')
+      .map((text, i) => {
+        const what = b4a.from(JSON.stringify([to, which, i, text]))
+        return { id: uuid(hmac(sha256, this._secret, what)), text }
+      })
   }
 
   // Whether a text fits in one message to that key, which depends on what it's
   // made of and what goes beside it.
   fits(key: string, text: string, beside: Pick<Outgoing, 'choices' | 'source'> = {}): boolean {
     if (b4a.byteLength(text) > this.caps.text) return false
+    if (this.bitchat(key)) return this._parts(key, { text }).length <= MOST_PARTS
     const wrap = this._wrap(this._rumor(key, { text, ...beside }), key)
     return b4a.byteLength(JSON.stringify(['EVENT', wrap])) <= MAX_FRAME - AROUND
   }
@@ -349,7 +466,9 @@ export default class NostrCarrier extends EventEmitter {
   // The rumor id a message with this date goes by, sent or not: for an app to
   // carry it another way under the id it would come in with here.
   ref(peer: Peer, out: Outgoing & { written: number }): string {
-    return this._rumor(peer.addresses[this.name][0], out).id
+    const to = peer.addresses[this.name][0]
+    const parts = this.bitchat(to) && out.data === undefined ? this._parts(to, out) : []
+    return parts.at(-1)?.id ?? this._rumor(to, out).id
   }
 
   // A message as NIP-17 makes one, by hand so its rumor's id is known: the
@@ -525,21 +644,53 @@ export default class NostrCarrier extends EventEmitter {
   _answer(id: string, ok: boolean, reason: string): void {
     const pending = this._pending.get(id)
     if (pending === undefined) return
-    const { sent } = pending
+    const { sent, parts } = pending
     pending.left--
 
-    if (ok && sent.state === 'sending') {
+    if (ok) parts.delete(id)
+    else sent.reason = reason
+    if (ok && parts.size === 0 && sent.state === 'sending') {
       sent.state = 'sent'
+      sent.reason = null
       this.emit('sent', sent)
-    } else if (!ok) {
-      sent.reason = reason
     }
     if (pending.left > 0) return
 
-    this._pending.delete(id)
+    for (const [wrap, other] of this._pending) if (other === pending) this._pending.delete(wrap)
     if (sent.state !== 'sending') return
     sent.state = 'failed'
     this.emit('sent', sent)
+  }
+
+  // Bitchat says one of ours arrived. Only whoever it was sent to can say so.
+  _arrived(from: string, id: string): void {
+    for (const [ref, { to, left, sent }] of this._waiting) {
+      if (to !== from || !left.delete(id)) continue
+      if (left.size > 0) return
+      this._waiting.delete(ref)
+      if (sent === null) this.emit('arrived', from, ref)
+      else {
+        sent.state = 'delivered'
+        sent.reason = null
+        this.emit('sent', sent)
+      }
+      return
+    }
+  }
+
+  // Tell their Bitchat it came, or it sends it again and again.
+  _tell(relay: Relay, to: string, id: string): void {
+    const only = this.only(to)
+    const relays = new Set(this._for(only))
+    // The one it came by takes it, though it may still be bringing more.
+    if (only === null ? !this.aside(relay.url) : only.includes(relay.url)) relays.add(relay)
+    const at = this.now()
+    const said = letters.writeArrived(id, at)
+    const frame = JSON.stringify([
+      'EVENT',
+      letters.seal(this._secret, to, said, Math.floor(at / 1000))
+    ])
+    for (const { socket } of relays) socket.write(frame)
   }
 
   _served(relay: Relay): void {
@@ -578,7 +729,9 @@ export default class NostrCarrier extends EventEmitter {
 
     let rumor
     try {
-      rumor = nip17.unwrapEvent(event, this._secret)
+      rumor = letters.isLocked(event)
+        ? letters.open(this._secret, event)
+        : nip17.unwrapEvent(event, this._secret)
     } catch {
       return this._drop(event.id)
     }
@@ -591,14 +744,39 @@ export default class NostrCarrier extends EventEmitter {
     if (rumor.kind === DATA && type === null) return this._drop(event.id)
 
     const from = rumor.pubkey
+    const theirs = rumor.kind !== DATA && letters.isLetter(rumor.content)
+    const letter = theirs ? letters.read(rumor.content) : null
+    if (theirs && letter === null) return this._drop(event.id)
+    const known = this.known(from)
+    // Neither of these counts as a stranger's message, so neither may push out
+    // what was taken, nor say where to ask from.
+    if (letter?.type === 'arrived') {
+      if (known) this._advance(relay, at)
+      else this._drop(event.id)
+      return this._arrived(from, letter.id)
+    }
+    const name = letter === null ? '' : from + ' ' + letter.id
+    if (letter !== null && this._letters.has(name)) {
+      if (!known) return this._drop(event.id)
+      this._advance(relay, at)
+      return this._tell(relay, from, letter.id)
+    }
     // A stranger over the limit isn't kept as taken: if you save them,
     // their message comes in at the next start.
-    if (!this.known(from) && !this._stranger()) {
+    if (!known && !this._stranger()) {
       return this._drop(event.id)
     }
 
     if (this._since === null || at - BACKDATE > this._since) this._since = at - BACKDATE
     this._advance(relay, at)
+
+    if (letter !== null) {
+      this._letters.set(name, this.now())
+      if (this._letters.size > LETTERS) this._letters.delete(this._letters.keys().next().value!)
+      if (known) this._tell(relay, from, letter.id)
+      // Word that they made us a favourite, or no longer: nothing to show.
+      if (/^\[(UN)?FAVORITED\]/.test(letter.text)) return
+    }
 
     this._senders.set(from, this.now())
     // The seal is signed by its sender's key, checked by unwrapEvent.
@@ -612,7 +790,7 @@ export default class NostrCarrier extends EventEmitter {
     // it holds, never taken from what it claims.
     let id: string | undefined
     try {
-      id = pure.getEventHash(rumor)
+      id = letter === null ? pure.getEventHash(rumor) : letter.id
     } catch {
       id = undefined
     }
@@ -629,7 +807,8 @@ export default class NostrCarrier extends EventEmitter {
       ...(relay.on ? {} : { old: true }),
       ...(id === undefined ? {} : { id })
     }
-    if (type !== undefined && type !== null) {
+    if (letter !== null) this.emit('message', { ...came, text: letter.text, bitchat: letter.mesh })
+    else if (type !== undefined && type !== null) {
       const data = { type, body: rumor.content }
       this.emit('message', { ...came, text: '', data })
     } else {

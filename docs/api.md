@@ -71,16 +71,16 @@ LoRa messages don't come through `message` yet: listen for `message` on the radi
 
 ## Delivery states
 
-| Way                          | States                                                                                        |
-| ---------------------------- | --------------------------------------------------------------------------------------------- |
-| LoRa, to one person          | `sending` → `delivered` or `failed`                                                           |
-| LoRa, to a channel           | `sending` → `relayed` (another radio repeated it, nothing more) or `failed`                   |
-| IRC                          | `sent` at once, as IRC has no receipts                                                        |
-| Direct connection, Bluetooth | `sending` → `delivered` once the other end answers, or `failed`                               |
-| Sound                        | `sending` → `sent` once it's played, or `failed`                                              |
-| Nostr, Bitchat places        | `sending` → `sent` once any relay takes it, or `failed` if every one refuses                  |
-| ntfy, private or not         | `sending` → `sent` once the server takes it, or `failed`                                      |
-| Log                          | `sending` → `relayed` if another device of yours has it → `delivered` once one of theirs does |
+| Way                          | States                                                                                                                          |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| LoRa, to one person          | `sending` → `delivered` or `failed`                                                                                             |
+| LoRa, to a channel           | `sending` → `relayed` (another radio repeated it, nothing more) or `failed`                                                     |
+| IRC                          | `sent` at once, as IRC has no receipts                                                                                          |
+| Direct connection, Bluetooth | `sending` → `delivered` once the other end answers, or `failed`                                                                 |
+| Sound                        | `sending` → `sent` once it's played, or `failed`                                                                                |
+| Nostr, Bitchat places        | `sending` → `sent` once any relay takes it, or `failed` if every one refuses. To someone's Bitchat, `delivered` once it says so |
+| ntfy, private or not         | `sending` → `sent` once the server takes it, or `failed`                                                                        |
+| Log                          | `sending` → `relayed` if another device of yours has it → `delivered` once one of theirs does                                   |
 
 Any of them is `failed` at once, with a `reason`, when it can't be tried.
 
