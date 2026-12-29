@@ -36,7 +36,7 @@ Matching a key to a person is the app's job. It should trust a key it got from t
 
 - **Size, before reading.** Direct, Bluetooth, sound, ntfy and log messages over the limit are refused. Nostr and Bitchat places refuse only what's over 64 KB, and IRC nothing, so cap what you show. A peer that sends too much over a direct or Bluetooth connection is disconnected, as is one that sends what can't be read.
 - **Signatures.** Nostr and private ntfy messages must be signed by the author they name.
-- **How many.** On Nostr and private ntfy, strangers get ten messages a minute between them. In a Bitchat place each key gets ten and the place 300. All of these can be changed.
+- **How many.** On Nostr and private ntfy, strangers get ten messages a minute between them, or none if you say so. In a Bitchat place each key gets ten and the place 300. All of these can be changed.
 - **Silence.** A direct or Bluetooth message nobody answers in 30 seconds fails with `TIMEOUT`.
 
 ## What the app should do

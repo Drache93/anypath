@@ -13,7 +13,7 @@ import { split, MOST_TEXT } from './bitchat/payloads.ts'
 import { uuid } from './bitchat/uuid.ts'
 import { DATA, besideOf, compose, typeOf } from './seal.ts'
 import type { Event } from 'nostr-tools/pure'
-import type { Caps, CarrierState, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
+import type { Caps, CarrierState, Incoming, Outgoing, Peer, Reach, Seen, Sent } from './types.ts'
 
 const CAPS: Caps = {
   // Relays take far more; this keeps one message a message.
@@ -87,7 +87,13 @@ export interface NostrState {
   // What Bitchat hasn't said arrived: its `Sent.ref`, who to, when it was sent
   // (ms), and the parts still to come.
   waiting?: [string, string, number, string[]][]
+  // Keys whose earlier messages each relay is still to be asked for (`again`).
+  again?: Record<string, string[]>
 }
+
+// What a message has beside its sender, for the app to say if it's let in: data
+// for the app, or who its writer is on Bitchat's mesh.
+export type Beside = Pick<Incoming, 'data' | 'bitchat'>
 
 // The slice of a WebSocket the carrier uses: text frames out, frames in.
 // Events: data (string or bytes, one frame), close.
@@ -115,6 +121,8 @@ interface Relay {
   timer: ReturnType<typeof setTimeout> | null
   // What it holds for us is read newest first, an answer at a time.
   page: Page
+  // The same for what keys known since had sent before, while it's asked.
+  back: { keys: Set<string>; page: Page } | null
   // Wraps sent to it, awaiting its OK.
   waiting: Set<string>
   off: () => void
@@ -168,7 +176,9 @@ interface Waiting {
 // What comes in is checked before it's read: the frame's size, the wrap's
 // own signature (nostr-tools checks only the seal's), and that the seal and
 // the message name the same author. Strangers (anyone `known` says no to)
-// get `strangerLimit` messages a minute; the rest are dropped.
+// get `strangerLimit` messages a minute; the rest are dropped, and none of
+// theirs is taken with a limit of 0. What's dropped comes in once the app knows
+// them and says so (`again`), as long as a relay still holds it.
 //
 // Someone the app says reads with Bitchat (`bitchat`) is written to the way all
 // its versions read, a long text in parts, and it says what arrived:
@@ -185,7 +195,7 @@ export default class NostrCarrier extends EventEmitter {
   name: string
   caps: Caps
   now: () => number
-  known: (pub: string) => boolean
+  known: (pub: string, beside: Beside) => boolean
   // The only relays what we send someone may go to, or null for every one.
   only: (pub: string) => string[] | null
   // Relays that get a copy of what we send someone besides, which counts for
@@ -209,9 +219,11 @@ export default class NostrCarrier extends EventEmitter {
   _dated: Map<string, number>
   // Wraps taken, with when each says it was made (never later than now).
   _ids: Map<string, number>
-  // Wraps dropped this run, and not saved: strangers' over the limit, and
-  // those that don't open, which anyone can make.
-  _dropped: Set<string>
+  // Wraps dropped this run, and not saved: strangers' over the limit, each with
+  // who from, and those that don't open, which anyone can make.
+  _dropped: Map<string, string | null>
+  // Keys known since what they sent was dropped, by relay still to be asked.
+  _late: Map<string, Set<string>>
   _since: number | null
   _sinces: Map<string, number | null>
   _senders: Map<string, number>
@@ -224,7 +236,7 @@ export default class NostrCarrier extends EventEmitter {
     opts: {
       name?: string
       now?: () => number
-      known?: (pub: string) => boolean
+      known?: (pub: string, beside: Beside) => boolean
       only?: (pub: string) => string[] | null
       too?: (pub: string) => string[]
       aside?: (url: string) => boolean
@@ -264,7 +276,11 @@ export default class NostrCarrier extends EventEmitter {
     this._letters = new Map(opts.state?.letters)
     this._dated = new Map()
     this._ids = new Map(opts.state?.seen)
-    this._dropped = new Set()
+    this._dropped = new Map()
+    this._late = new Map()
+    for (const [url, keys] of Object.entries(opts.state?.again ?? {})) {
+      this._late.set(url, new Set(keys))
+    }
     // A saved `since` never asks from later than two days ago, whatever
     // the last run saw.
     const saved = opts.state?.since ?? null
@@ -281,10 +297,10 @@ export default class NostrCarrier extends EventEmitter {
   }
 
   // What to hand back next run: where to ask each relay from, and the wraps
-  // already taken that one may send again (newest first, at most `KEEP`).
+  // already taken that one may send again (newest first, at most `KEEP`): as far
+  // back as `again` asks, though the relays are asked from later.
   toJSON(): NostrState {
-    const from = [this._since, ...this._sinces.values()].map((at) => at ?? -Infinity)
-    const oldest = Math.max(Math.min(...from), Math.floor(this.now() / 1000) - MONTH)
+    const oldest = this._month()
     const seen = [...this._ids]
       .filter(([, at]) => at >= oldest)
       .sort((a, b) => b[1] - a[1])
@@ -294,7 +310,8 @@ export default class NostrCarrier extends EventEmitter {
       .filter(([, w]) => this.now() - w.at < LETTERS_FOR)
       .map(([ref, w]): [string, string, number, string[]] => [ref, w.to, w.at, [...w.left]])
     const relays = Object.fromEntries(this._sinces)
-    return { since: this._since, relays, seen, letters, waiting }
+    const again = Object.fromEntries([...this._late].map(([url, keys]) => [url, [...keys]]))
+    return { since: this._since, relays, seen, letters, waiting, again }
   }
 
   get state(): CarrierState {
@@ -319,6 +336,7 @@ export default class NostrCarrier extends EventEmitter {
       cut: false,
       timer: null,
       page: firstPage(this._subId),
+      back: null,
       waiting: new Set(),
       off: () => {}
     }
@@ -342,6 +360,18 @@ export default class NostrCarrier extends EventEmitter {
     if (relay === undefined) return
     this._onclose(relay)
     relay.socket.end()
+  }
+
+  // These keys are known now: what they sent before, dropped then, is asked for
+  // again at every relay used so far, up to a month back. One that's away is
+  // asked when it's next on.
+  again(keys: string[]): void {
+    if (keys.length === 0) return
+    for (const url of this._sinces.keys()) {
+      this._late.set(url, new Set([...(this._late.get(url) ?? []), ...keys]))
+    }
+    for (const relay of this._relays.values()) this._lookBack(relay)
+    this.emit('update')
   }
 
   // Whether a relay for anyone is on.
@@ -509,38 +539,70 @@ export default class NostrCarrier extends EventEmitter {
   _subscribe(relay: Relay): void {
     relay.subscribed = true
     relay.page = firstPage(this._subId)
-    this._request(relay)
+    this._request(relay, relay.page, this._sinces.get(relay.url) ?? null)
   }
 
-  _request(relay: Relay): void {
+  _request(relay: Relay, page: Page, since: number | null): void {
     const filter: Record<string, unknown> = { kinds: [1059], '#p': [this.publicKey] }
-    const since = this._sinces.get(relay.url) ?? null
     if (since !== null) filter.since = since
-    if (relay.page.until !== Infinity) filter.until = relay.page.until
-    relay.socket.write(JSON.stringify(['REQ', relay.page.id, filter]))
+    if (page.until !== Infinity) filter.until = page.until
+    relay.socket.write(JSON.stringify(['REQ', page.id, filter]))
   }
 
   // One answer is in: ask for what's older, if there may be more.
   _paged(relay: Relay): void {
-    const { before, until, count, oldest } = relay.page
-    if (count < LONG) return this._served(relay)
-    if (before + 1 >= this.pages || oldest === Infinity) {
+    if (relay.page.count < LONG) return this._served(relay)
+    const older = this._older(relay.page, this._subId + '-older')
+    if (older === null) {
       this._served(relay)
       this.emit('skipped', relay.url)
       return
     }
-    relay.page = {
-      id: this._subId + '-older',
-      before: before + 1,
-      // From that second again, as some of it may be missing, unless that's
-      // all there was.
-      until: oldest < until ? oldest : until - 1,
-      count: 0,
-      oldest: Infinity
-    }
-    this._request(relay)
+    relay.page = older
+    this._request(relay, older, this._sinces.get(relay.url) ?? null)
     this._patient(relay, () => this._cutoff(relay))
     this.emit('reading', relay.url)
+  }
+
+  // What to ask for after a long answer, or null past the most to ask for.
+  _older({ before, until, oldest }: Page, id: string): Page | null {
+    if (before + 1 >= this.pages || oldest === Infinity) return null
+    // From that second again, as some of it may be missing, unless that's all
+    // there was.
+    const next = oldest < until ? oldest : until - 1
+    return { id, before: before + 1, until: next, count: 0, oldest: Infinity }
+  }
+
+  // Ask for what keys known since had sent, once it has served the rest. A wrap
+  // doesn't say who it's from, so all it holds is asked for, and only theirs
+  // is taken.
+  _lookBack(relay: Relay): void {
+    const keys = this._late.get(relay.url)
+    if (!relay.on || relay.back !== null || keys === undefined) return
+    relay.back = { keys: new Set(keys), page: firstPage(this._subId + '-again') }
+    this._request(relay, relay.back.page, this._month())
+  }
+
+  _lookedBack(relay: Relay): void {
+    const { keys, page } = relay.back!
+    const older = page.count < LONG ? null : this._older(page, page.id)
+    if (older !== null) {
+      relay.back!.page = older
+      this._request(relay, older, this._month())
+      return
+    }
+    relay.socket.write(JSON.stringify(['CLOSE', page.id]))
+    relay.back = null
+    // Those known while it answered are asked for next.
+    const left = [...this._late.get(relay.url)!].filter((key) => !keys.has(key))
+    if (left.length > 0) this._late.set(relay.url, new Set(left))
+    else this._late.delete(relay.url)
+    this._lookBack(relay)
+    this.emit('update')
+  }
+
+  _month(): number {
+    return Math.floor(this.now() / 1000) - MONTH
   }
 
   // It serves us, but won't go further back for now.
@@ -572,6 +634,7 @@ export default class NostrCarrier extends EventEmitter {
     if (size > MAX_FRAME) {
       // One of its answers all the same, for telling if there may be more.
       if (!relay.on) relay.page.count++
+      else if (relay.back !== null) relay.back.page.count++
       return
     }
 
@@ -589,14 +652,15 @@ export default class NostrCarrier extends EventEmitter {
     else if (type === 'OK' && typeof a === 'string') this._ok(relay, a, b === true, reason)
     else if (type === 'EOSE' && a === relay.page.id && !relay.on) {
       if (relay.subscribed) this._paged(relay)
+    } else if (type === 'EOSE' && relay.back !== null && a === relay.back.page.id) {
+      this._lookedBack(relay)
     } else if (type === 'CLOSED' && typeof a === 'string') this._closed(relay, a, b)
     else if (type === 'EVENT' && (a === this._subId || a === relay.page.id)) {
-      if (a === relay.page.id && !relay.on) {
-        relay.page.count++
-        const at = (b as any)?.created_at
-        if (Number.isSafeInteger(at) && at < relay.page.oldest) relay.page.oldest = at
-      }
+      if (a === relay.page.id && !relay.on) count(relay.page, b)
       this._event(relay, b)
+    } else if (type === 'EVENT' && relay.back !== null && a === relay.back.page.id) {
+      count(relay.back.page, b)
+      this._event(relay, b, relay.back.keys)
     }
   }
 
@@ -617,6 +681,9 @@ export default class NostrCarrier extends EventEmitter {
       this._refused(relay, reason)
     } else if (id === relay.page.id && !relay.on && relay.subscribed) {
       this._cutoff(relay)
+    } else if (relay.back !== null && id === relay.back.page.id) {
+      // Not now: asked again when it's next on.
+      relay.back = null
     }
   }
 
@@ -701,6 +768,7 @@ export default class NostrCarrier extends EventEmitter {
       relay.socket.write(JSON.stringify(['CLOSE', relay.page.id]))
     }
     if (relay.newest !== null) this._advance(relay, relay.newest)
+    this._lookBack(relay)
     this.emit('update')
   }
 
@@ -716,12 +784,15 @@ export default class NostrCarrier extends EventEmitter {
     if (since === null || at - BACKDATE > since) this._sinces.set(relay.url, at - BACKDATE)
   }
 
-  _event(relay: Relay, event: unknown): void {
+  // `keys`: only from these, sent before we knew them.
+  _event(relay: Relay, event: unknown, keys: Set<string> | null = null): void {
     if (!isWrap(event, this.publicKey)) return
     // Already in from another relay: this one has it too.
     const taken = this._ids.get(event.id)
     if (taken !== undefined) return this._advance(relay, taken)
-    if (this._dropped.has(event.id)) return
+    const dropped = this._dropped.get(event.id)
+    if (dropped !== undefined && (dropped === null || !keys?.has(dropped))) return
+    this._dropped.delete(event.id)
     if (!pure.verifyEvent(event)) return
     // Its date is the sender's to pick: never later than now.
     const at = Math.min(event.created_at, Math.floor(this.now() / 1000))
@@ -744,27 +815,32 @@ export default class NostrCarrier extends EventEmitter {
     if (rumor.kind === DATA && type === null) return this._drop(event.id)
 
     const from = rumor.pubkey
+    if (keys !== null && !keys.has(from)) return this._drop(event.id, from)
     const theirs = rumor.kind !== DATA && letters.isLetter(rumor.content)
     const letter = theirs ? letters.read(rumor.content) : null
     if (theirs && letter === null) return this._drop(event.id)
-    const known = this.known(from)
+    const data = type === undefined || type === null ? undefined : { type, body: rumor.content }
+    const known = this.known(from, {
+      ...(data === undefined ? {} : { data }),
+      ...(letter === null ? {} : { bitchat: letter.mesh })
+    })
     // Neither of these counts as a stranger's message, so neither may push out
     // what was taken, nor say where to ask from.
     if (letter?.type === 'arrived') {
       if (known) this._advance(relay, at)
-      else this._drop(event.id)
+      else this._drop(event.id, from)
       return this._arrived(from, letter.id)
     }
     const name = letter === null ? '' : from + ' ' + letter.id
     if (letter !== null && this._letters.has(name)) {
-      if (!known) return this._drop(event.id)
+      if (!known) return this._drop(event.id, from)
       this._advance(relay, at)
       return this._tell(relay, from, letter.id)
     }
     // A stranger over the limit isn't kept as taken: if you save them,
-    // their message comes in at the next start.
+    // their message comes in with `again`, or at the next start.
     if (!known && !this._stranger()) {
-      return this._drop(event.id)
+      return this._drop(event.id, from)
     }
 
     if (this._since === null || at - BACKDATE > this._since) this._since = at - BACKDATE
@@ -804,12 +880,11 @@ export default class NostrCarrier extends EventEmitter {
       proof,
       written,
       ...(dated ? { signed: date } : {}),
-      ...(relay.on ? {} : { old: true }),
+      ...(relay.on && keys === null ? {} : { old: true }),
       ...(id === undefined ? {} : { id })
     }
     if (letter !== null) this.emit('message', { ...came, text: letter.text, bitchat: letter.mesh })
-    else if (type !== undefined && type !== null) {
-      const data = { type, body: rumor.content }
+    else if (data !== undefined) {
       this.emit('message', { ...came, text: '', data })
     } else {
       this.emit('message', { ...came, text: rumor.content, ...besideOf(rumor.tags) })
@@ -827,10 +902,10 @@ export default class NostrCarrier extends EventEmitter {
   }
 
   // Kept apart, so that they never push out one that was taken.
-  _drop(id: string): void {
+  _drop(id: string, from: string | null = null): void {
     this._ids.delete(id)
     if (this._dropped.size >= REMEMBER) this._dropped.clear()
-    this._dropped.add(id)
+    this._dropped.set(id, from)
   }
 
   _remember(id: string, at: number): void {
@@ -859,6 +934,13 @@ function isWrap(event: any, to: string): event is Event {
     Array.isArray(event.tags) &&
     event.tags.some((t: unknown) => Array.isArray(t) && t[0] === 'p' && t[1] === to)
   )
+}
+
+// One more of an answer, whatever it is.
+function count(page: Page, event: any): void {
+  page.count++
+  const at = event?.created_at
+  if (Number.isSafeInteger(at) && at < page.oldest) page.oldest = at
 }
 
 function firstPage(id: string): Page {

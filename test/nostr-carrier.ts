@@ -433,7 +433,7 @@ test("a stranger's message over the limit comes in next run, once they're saved"
   t.alike(got, ['remember me'])
 })
 
-test('kept for next run: the wraps made since where it asks from, newest first', async (t) => {
+test('kept for next run: the wraps of the last month, newest first', async (t) => {
   const c = clock(1_700_000_000_000)
   const me = keys()
   const now = Math.floor(c.now() / 1000)
@@ -442,7 +442,7 @@ test('kept for next run: the wraps made since where it asks from, newest first',
     state: {
       since: now - 200_000,
       seen: [
-        ['old', now - 300_000],
+        ['old', now - 31 * 24 * 60 * 60],
         ['b', now - 10],
         ['a', now - 500]
       ]
@@ -940,6 +940,129 @@ test('a relay that answers with only its newest is asked for the older ones', as
   const same = Math.floor(c.now() / 1000)
   for (let i = 0; i < 70; i++) relay.inject(junk(me.pub, 1, same)[0])
   t.alike(await read(5000), ['under it all'])
+})
+
+test('with no strangers let in, what someone sent comes once they are known', async (t) => {
+  const c = clock(1_700_000_000_000)
+  const me = keys()
+  const [ana, oto] = [keys(), keys()]
+  const relay = new FakeRelay()
+  relay.most = 60
+  const added = new Set<string>()
+  const known = (pub: string) => added.has(pub)
+  const opts = { now: c.now, known, strangerLimit: 0, pages: 5000 }
+  const carrier = new NostrCarrier(me.secret, opts)
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m))
+  carrier.attach(relay.url, relay.connect())
+  await settle()
+
+  const now = Math.floor(c.now() / 1000)
+  relay.inject(wrapAt(ana, me.pub, 'long ago', now - 40 * DAY))
+  relay.inject(wrapAt(ana, me.pub, 'weeks ago', now - 20 * DAY))
+  for (const event of junk(me.pub, 100, now)) relay.inject(event)
+  relay.inject(wrapAt(oto, me.pub, 'buy now', now - DAY))
+  relay.inject(wrapAt(ana, me.pub, 'just now', now - 10))
+  await settle()
+  t.alike(got, [], 'nothing from either')
+  t.alike(carrier.toJSON().seen, [], 'nor kept as taken')
+
+  added.add(ana.pub)
+  carrier.again([ana.pub])
+  await settle()
+  await settle()
+  t.alike(
+    got.map((m) => [m.from, m.text, m.old]),
+    [
+      [ana.pub, 'just now', true],
+      [ana.pub, 'weeks ago', true]
+    ],
+    'hers, up to a month back'
+  )
+  t.alike(carrier.toJSON().again, {}, 'asked once')
+  t.is(relay.sockets[0]._subs.size, 1, 'and no longer listening for it')
+
+  carrier.again([ana.pub])
+  await settle()
+  t.is(got.length, 2, 'each once')
+  relay.inject(wrapAt(ana, me.pub, 'and now', now))
+  await settle()
+  t.is(got.at(-1).text, 'and now')
+})
+
+test('a relay that was away is asked when it is next on, after a restart too', async (t) => {
+  const c = clock(1_700_000_000_000)
+  const me = keys()
+  const ana = keys()
+  const relay = new FakeRelay()
+  const first = new NostrCarrier(me.secret, { now: c.now, strangerLimit: 0 })
+  first.attach(relay.url, relay.connect())
+  await settle()
+  const now = Math.floor(c.now() / 1000)
+  relay.inject(wrapAt(ana, me.pub, 'remember me', now - 9 * DAY))
+  await settle()
+  first.detach(relay.url)
+  first.again([ana.pub])
+
+  const state = JSON.parse(JSON.stringify(first.toJSON()))
+  t.alike(state.again, { [relay.url]: [ana.pub] })
+  state.relays[relay.url] = now - 2 * DAY
+  const next = new NostrCarrier(me.secret, { now: c.now, state, known: (pub) => pub === ana.pub })
+  const got: string[] = []
+  next.on('message', (m: any) => got.push(m.text))
+  const socket = relay.connect()
+  const write = socket.write.bind(socket)
+  let busy = true
+  socket.write = (data) => {
+    if (!busy || !data.startsWith('["REQ","dm-again"')) return write(data)
+    socket.raw(JSON.stringify(['CLOSED', 'dm-again', 'rate-limited: slow down']))
+    return true
+  }
+  next.attach(relay.url, socket)
+  await settle()
+  t.alike(got, [], 'it would not')
+  t.is(next.state, 'on', 'but still serves us')
+  busy = false
+  next.attach(relay.url, relay.connect())
+  await settle()
+  t.alike(got, ['remember me'])
+})
+
+test('someone added while a relay looks back for another is looked for next', async (t) => {
+  const { c, me, relay, carrier } = await setup({ known: () => true })
+  carrier.known = () => false
+  carrier.strangerLimit = 0
+  const [ana, oto] = [keys(), keys()]
+  const now = Math.floor(c.now() / 1000)
+  relay.inject(wrapAt(ana, me.pub, 'ana', now - 5))
+  relay.inject(wrapAt(oto, me.pub, 'oto', now - 5))
+  await settle()
+  const got: string[] = []
+  carrier.on('message', (m: any) => got.push(m.text))
+  carrier.known = () => true
+  carrier.again([ana.pub])
+  carrier.again([oto.pub])
+  await settle()
+  t.alike(got, ['ana', 'oto'])
+  t.alike(carrier.toJSON().again, {})
+})
+
+test('who is let in can go by what the message has beside it', async (t) => {
+  const { me, relay, carrier } = await setup()
+  carrier.strangerLimit = 0
+  carrier.known = (_, { data, bitchat }) => data?.body === 'code' || bitchat !== undefined
+  const got: any[] = []
+  carrier.on('message', (m: any) => got.push(m.data?.body ?? m.text))
+  const them = new NostrCarrier(keys().secret)
+  them.attach(relay.url, relay.connect())
+  await settle()
+  const to = peer({ nostr: [me.pub] })
+  them.send(to, { text: 'code' })
+  them.send(to, { text: '', data: { type: 'app/yes', body: 'guess' } })
+  them.send(to, { text: '', data: { type: 'app/yes', body: 'code' } })
+  bitchat(relay, me.pub).say('ID-1', 'from the mesh')
+  await settle()
+  t.alike(got, ['code', 'from the mesh'])
 })
 
 test('a relay that stops serving us is off, and says why', async (t) => {

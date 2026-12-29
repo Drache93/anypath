@@ -55,7 +55,7 @@ It reaches whoever is listening, and nobody knows who that is, so it's only for 
 
 Options:
 
-- `known(pub)`: whether someone is a contact. Everyone else shares `strangerLimit` (10) messages a minute.
+- `known(pub, { data, bitchat })`: whether someone is let in: a contact, or anyone by what the message has beside it. Everyone else shares `strangerLimit` (10) messages a minute. With 0, nothing of theirs comes in, and `again` brings it once you know them.
 - `state`: how far each relay was read, and the messages already taken, so one you couldn't reach for days still brings what it held.
 - `since` (seconds): ask relays only for what's newer.
 - `pages` (4): how many answers to ask a relay for when it holds more for you than it gives at once.
@@ -68,6 +68,7 @@ Besides `send`:
 
 - `send(peer, out, { relays, too })` sends one message to those relays, whatever `only` says.
 - `up(url)`: whether a relay is on.
+- `again(keys)`: these are known now. What they sent before, and was dropped, comes in from every relay that still has it, up to a month back.
 - `fits(key, text, { choices, source })`: whether a text fits in one message.
 - `ref(peer, out)`: the `id` a message with a `written` date has, before it's sent or when it couldn't be.
 
