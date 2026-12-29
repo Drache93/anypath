@@ -27,7 +27,7 @@ The carriers that could take a message of `size` bytes to `peer`: those that rea
 
 #### `paths.send(peer, out, { via })`
 
-Sends over `via`, or the best option, or `route()` if there's none, where it fails with a reason. It uses one carrier and never tries another by itself. [messages.md](messages.md) says what `out` can hold besides `text`.
+Sends over `via`, or the best option. With no option it goes to `route()`, where it normally fails with a reason. It uses one carrier and never tries another by itself. [messages.md](messages.md) says what `out` can hold besides `text`.
 
 Returns a `Sent`:
 

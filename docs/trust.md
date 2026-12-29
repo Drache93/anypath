@@ -2,17 +2,17 @@
 
 ## Who can read a message
 
-| Way                               | Who can read it                                                             | Who else sees something                                              |
-| --------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| Direct connection, Bluetooth, log | Only the people in the conversation                                         |                                                                      |
-| Nostr                             | Only the person it's for                                                    | The relay sees who it's for, not who wrote it                        |
-| Private ntfy                      | Only the person it's for                                                    | The server sees that something was sent                              |
-| LoRa channel                      | Anyone with the channel's key                                               |                                                                      |
-| LoRa, to one person               | Only them, where both radios have each other's key (firmware 2.5 and later) | anypath isn't told whether it was locked, so `caps.private` is false |
-| IRC                               | The server, any bridge, and everyone in the channel                         |                                                                      |
-| ntfy topic                        | The server, and everyone following it                                       |                                                                      |
-| Bitchat place                     | Everyone                                                                    |                                                                      |
-| Sound                             | Everyone in earshot                                                         |                                                                      |
+| Way                               | Who can read it                                                             | Who else sees something                                                                        |
+| --------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Direct connection, Bluetooth, log | Only the people in the conversation                                         |                                                                                                |
+| Nostr                             | Only the person it's for                                                    | The message names only who it's for, but a relay you're connected to can tell it came from you |
+| Private ntfy                      | Only the person it's for                                                    | The server sees that something was sent                                                        |
+| LoRa channel                      | Anyone with the channel's key                                               |                                                                                                |
+| LoRa, to one person               | Only them, where both radios have each other's key (firmware 2.5 and later) | anypath isn't told whether it was locked, so `caps.private` is false                           |
+| IRC                               | The server, any bridge, and everyone in the channel                         |                                                                                                |
+| ntfy topic                        | The server, and everyone following it                                       |                                                                                                |
+| Bitchat place                     | Everyone                                                                    |                                                                                                |
+| Sound                             | Everyone in earshot                                                         |                                                                                                |
 
 `caps.private` says it for each carrier, so an app can show it beside the send button.
 
@@ -32,7 +32,7 @@ Matching a key to a person is the app's job. It should trust a key it got from t
 
 ## What anypath checks
 
-- **Size, before reading.** A message longer than its carrier takes is refused. A peer that sends one directly is disconnected, as is one that sends what can't be read.
+- **Size, before reading.** Direct, Bluetooth, sound, ntfy and log messages over the limit are refused. Nostr and Bitchat places refuse only what's over 64 KB, and IRC nothing, so cap what you show. A peer that sends too much over a direct or Bluetooth connection is disconnected, as is one that sends what can't be read.
 - **Signatures.** Nostr and private ntfy messages must be signed by the author they name.
 - **How many.** On Nostr and private ntfy, strangers get ten messages a minute between them. In a Bitchat place each key gets ten and the place 300. All of these can be changed.
 - **Silence.** A direct or Bluetooth message nobody answers in 30 seconds fails with `TIMEOUT`.

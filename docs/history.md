@@ -10,18 +10,25 @@ Each device writes what it hears to a list of its own, a Hypercore, and copies t
 import { Recorder, RemoteCarrier } from 'anypath/history'
 
 // On the phone. piHistory: what the Pi heard. myOutbox: what this phone asks the Pi to do.
-const remote = new RemoteCarrier('irc via pi', 'irc', piHistory, myOutbox, { self: 'phone', caps })
+const remote = new RemoteCarrier('irc via pi', 'irc', piHistory, myOutbox, {
+  self: 'phone',
+  caps: new IrcCarrier().caps // until the Pi says its own
+})
 const paths = new AnyPath([new IrcCarrier(), remote])
 const recorder = new Recorder(paths, myHistory) // what this phone hears
-recorder.follow(piOutbox, 'pi') // do what the Pi asks, with this phone's carriers
+recorder.follow(piOutbox, 'pi', done) // do what the Pi asks, with this phone's carriers
 
-paths.on('message', (msg) => {}) // heard here or by the Pi, once; msg.at says when
+paths.on('message', (msg) => {}) // heard here or by the Pi, once; msg.at says when, if the Pi did
 await remote.query('whois', 'ana') // asked by the Pi: { ok: true, value } or { ok: false, reason }
 ```
 
+The Pi does the same the other way round: a `Recorder` of its own that follows the phone's outbox. Without it nothing asked of the Pi gets done.
+
+The recorder's `done (device, index)` event says how far an outbox was read. Save the number and pass it as `done` next run (0 the first time), or everything asked before is sent again.
+
 `remote` is one more way to send, by way of the Pi. Save its `read` event's number and pass it as `start` next run. `remote.close()` stops reading a device that's no longer yours.
 
-Not recorded: LoRa messages, which don't come through `AnyPath` yet (see [api.md](api.md#events)), and messages that carry an `at` date, such as private ntfy's and a shared log's.
+Not recorded: what you send yourself over IRC, incoming LoRa messages, which don't come through `AnyPath` yet (see [api.md](api.md#events)), and messages that carry an `at` date, such as private ntfy's and a shared log's.
 
 ## Step 1: your own devices
 

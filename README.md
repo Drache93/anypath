@@ -35,9 +35,10 @@ const sent = paths.send(ana, { text: 'on the ridge, back by six' })
 sent.via // 'lora' while Ana's radio can be reached, else 'nostr'
 sent.next // ['nostr']: what else could take it, if this fails
 paths.on('sent', (sent) => {}) // it changed: 'delivered', say, or 'failed'
+paths.on('message', (msg) => {}) // one came in: msg.from, msg.text
 ```
 
-Your app opens the connections (the radio, the sockets) and keeps the contacts. anypath does the rest.
+Your app opens the connections (the radio, the sockets) and keeps the contacts. For now, messages that come in over LoRa come from the radio's own client rather than `paths`.
 
 ## What it means for the people using your app
 
@@ -55,18 +56,18 @@ Your app opens the connections (the radio, the sockets) and keeps the contacts. 
 
 LoRa, Bluetooth and sound work with no internet.
 
-| Way                                | Who it reaches                                                    | What it needs                                                     | Private                | What you know after sending                                         | Longest text              |
-| ---------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------------- | ------------------------- |
-| **LoRa**                           | People with a Meshtastic radio, passed on from radio to radio     | A Meshtastic radio                                                | Not counted on (below) | To one person: it arrived. To a channel: another radio passed it on | 200 bytes                 |
-| **Bluetooth**                      | People close by                                                   | [ble-swarm](https://github.com/holepunchto/ble-swarm)             | Yes                    | It arrived                                                          | 4 KB                      |
-| **Sound**                          | Anyone in earshot                                                 | [wave-replicator](https://github.com/holepunchto/wave-replicator) | No                     | It was played                                                       | 1,000 bytes, 64 as Morse  |
-| **Direct connection** (Hyperswarm) | People online at the same time as you                             | [Hyperswarm](https://github.com/holepunchto/hyperswarm)           | Yes                    | It arrived                                                          | 64 KB                     |
-| **Nostr**                          | Anyone with a Nostr key, also while they're offline               | A Nostr relay, a server that holds messages                       | Yes                    | A relay has it                                                      | 16 KB                     |
-| **IRC**                            | Anyone on the same server, and mesh users where it has a bridge   | An IRC connection                                                 | No                     | It was sent                                                         | 400 bytes                 |
-| **ntfy topic**                     | Everyone following the topic                                      | An [ntfy](https://ntfy.sh) server                                 | No                     | The server has it                                                   | 4 KB                      |
-| **Private ntfy**                   | Someone whose key you have, even with their app closed            | An ntfy server, or their phone's push app                         | Yes                    | The server has it                                                   | About 2 KB, 1 KB by topic |
-| **Bitchat place**                  | Everyone in an area on the map                                    | Nostr relays near it                                              | No                     | A relay has it                                                      | 2,000 bytes               |
-| **Shared log**                     | People and devices you swapped keys with, whenever they next meet | Bluetooth or a direct connection now and then                     | Yes                    | It arrived, however it got there                                    | 4 KB                      |
+| Way                                | Who it reaches                                                                   | What it needs                                                     | Private                | What you know after sending                                         | Longest text              |
+| ---------------------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------------- | ------------------------- |
+| **LoRa**                           | People with a Meshtastic radio, passed on from radio to radio                    | A Meshtastic radio                                                | Not counted on (below) | To one person: it arrived. To a channel: another radio passed it on | 200 bytes                 |
+| **Bluetooth**                      | People close by                                                                  | [ble-swarm](https://github.com/holepunchto/ble-swarm)             | Yes                    | It arrived                                                          | 4 KB                      |
+| **Sound**                          | Anyone in earshot                                                                | [wave-replicator](https://github.com/holepunchto/wave-replicator) | No                     | It was played                                                       | 1,000 bytes, 64 as Morse  |
+| **Direct connection** (Hyperswarm) | People online at the same time as you                                            | [Hyperswarm](https://github.com/holepunchto/hyperswarm)           | Yes                    | It arrived                                                          | 64 KB                     |
+| **Nostr**                          | Anyone with a Nostr key who reads one of your relays, also while they're offline | A Nostr relay, a server that holds messages                       | Yes                    | A relay has it                                                      | 16 KB                     |
+| **IRC**                            | Anyone on the same server, and mesh users where it has a bridge                  | An IRC connection                                                 | No                     | It was sent                                                         | 400 bytes                 |
+| **ntfy topic**                     | Everyone following the topic                                                     | An [ntfy](https://ntfy.sh) server                                 | No                     | The server has it                                                   | 4 KB                      |
+| **Private ntfy**                   | Someone whose key you have, even with their app closed                           | An ntfy server, or their phone's push app                         | Yes                    | The server has it                                                   | About 2 KB, 1 KB by topic |
+| **Bitchat place**                  | Everyone in an area on the map                                                   | Nostr relays near it                                              | No                     | A relay has it                                                      | 2,000 bytes               |
+| **Shared log**                     | People and devices you swapped keys with, whenever they next meet                | Bluetooth or a direct connection now and then                     | Yes                    | It arrived, however it got there                                    | 4 KB                      |
 
 **Private** means only the person it's for can read it, not the servers or radios in between. A LoRa channel can be read by anyone with its key. A direct LoRa message can be locked between two recent radios, but anypath isn't told whether it was, so it doesn't call LoRa private.
 

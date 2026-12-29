@@ -1,6 +1,6 @@
 # Messages
 
-`paths.send(peer, out)` takes `{ text }`, and these besides. What a network has no place for goes in the text too, so people on other apps still see it.
+`paths.send(peer, out)` takes `{ text }`, and these besides. A carrier leaves out what it has no place for, so your app should say it in the text too, for people on other apps. There are helpers for that below.
 
 | Field       | What it is                                    | Carried by               |
 | ----------- | --------------------------------------------- | ------------------------ |

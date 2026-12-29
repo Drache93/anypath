@@ -78,7 +78,7 @@ Events besides a carrier's own: `refused (url, reason, was)` when a relay won't 
 
 `GeoCarrier(seed, { nick, limit, each })` from `anypath/geo` (`geo`): [Bitchat](https://github.com/permissionlesstech/bitchat)'s public chat for an area on the map, over Nostr relays, so your users and Bitchat's talk in one channel. An address is the area's geohash (`sx8dc` is about a town).
 
-- `seed` is 32 secret bytes the app keeps. Each place gets a key of its own from it, so what you say in one can't be tied to another, or to your Nostr key.
+- `seed` is 32 secret bytes the app keeps. Each place gets a key of its own from it, so others there can't tie what you say in one to another, or to your Nostr key. A relay can tell which places one connection follows.
 - `nick` goes on each message.
 - `each` (10) and `limit` (300) are the messages a minute let in from one key, and in one place. Keys cost nothing, so `limit` is what holds back a flood.
 - `follow(cell)`, `unfollow(cell)`, and `attach(url, socket)` and `detach(url)` as for Nostr.
@@ -97,6 +97,7 @@ Relays pass these messages on without keeping them, so there's no history. Some 
 
 - `open(url)` returns a WebSocket that emits `data` and `close`. `publish(url, text)` posts over HTTPS and resolves to `{ status, id, time }`, the last two from the server's answer. The app adds a login if the server wants one.
 - `follow(url)` and `unfollow(url)`. One connection serves all the topics on a server.
+- `send` needs a connection: with no topic followed, or none of the servers connected, it fails with `NTFY_OFFLINE`.
 - `reconnect(server)` after a connection drops. It asks for what came meanwhile.
 - `skew(server)`: how far the server's clock is ahead of yours, in ms.
 
@@ -129,17 +130,21 @@ Incoming messages carry `at`, when their writer signed them by the writer's own 
 A log is a [Hypercore](https://github.com/holepunchto/hypercore), a list only its owner can add to and anyone following it can check. Each is encrypted with a key of its own, which you hand to the others privately, in person say.
 
 ```js
+import AnyPath from 'anypath'
 import LogCarrier from 'anypath/log'
 
 const log = new LogCarrier(store, secret, { state }) // store: the app's Corestore
 log.follow('ana', { logs: [], devices: [anaDevice] }) // 'ana' is the app's name for it
+const paths = new AnyPath([log])
 await log.mine('ana') // { key, encryption }: hand this to Ana
 log.follow('ana', { logs: [anaLog], devices: [anaDevice] }) // once you have Ana's
 
-paths.on('connection', (conn, { via }) => log.add(conn, deviceKey, { link: via }))
+paths.on('connection', (conn, { via }) => log.add(conn, conn.remotePublicKey, { link: via }))
 ```
 
-- `follow(id, { logs, devices, own })` starts a conversation, or adds to it. `devices` are the keys the others' devices connect with. `own` are your other devices in it: they carry it, but one of them having a message doesn't make it `delivered`. Mark their logs `own: true`. Up to 64 logs in all.
+An address is the conversation's name: `{ channel: false, addresses: { log: ['ana'] } }`. Add the carrier the connections come from, Bluetooth say, to `paths` too.
+
+- `follow(id, { logs, devices, own })` starts a conversation, or changes it: new `logs` are added, while `devices` and `own` replace what was there, so pass all of them each time. `devices` are the keys the others' devices connect with. `own` are your other devices in it: they carry it, but one of them having a message doesn't make it `delivered`. Mark their logs `own: true`. Up to 64 logs in all.
 - `add(conn, key, { link })` takes a connection to the device known as `key`, the connection's own key unless the app proved another. Only the conversations that device is in go over it. `link` is your name for that kind of connection: messages say in `link` which one brought them, where it's known.
 - `unfollow(id, { purge })` ends a conversation, and with `purge` deletes its logs. `prune(keep)` deletes every conversation you wrote to that isn't in `keep`.
 - `trim(id, before)` clears entries from before a time (ms) from this device: theirs once read, yours once one of the others' devices has them. Save `toJSON()` first, as a message read and not saved can't be read again. A device in the conversation that was away for longer than anyone keeps misses those.
