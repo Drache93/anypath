@@ -94,7 +94,7 @@ const main = command(
       go(async () => {
         const home = open(flags)
         const person = choose(home, flags.to)
-        const data = fs.readFileSync(args.file)
+        const data = fs.readFileSync(args.file) as Uint8Array
         const failed = await sendPicture(
           machine(home, false),
           person,
