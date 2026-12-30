@@ -19,6 +19,8 @@ export interface Person {
   // When they signed the message that gave `way` (ms): only a newer one
   // replaces it.
   at: number
+  // The one relay they take pictures through, or none for no pictures.
+  pictures?: string
 }
 
 // Someone's message, as `read` keeps it.
@@ -113,7 +115,8 @@ export default class Home {
     const hello = parseHello(msg.data!)
     if (hello === null || !this.reaches(hello.way) || msg.at! <= person.at) return false
     // Under the name they were linked by, so nobody takes another's.
-    this.keep({ ...person, way: hello.way, at: Math.min(msg.at!, now) })
+    const { way, pictures } = hello
+    this.keep({ ...person, way, pictures, at: Math.min(msg.at!, now) })
     return true
   }
 
@@ -148,6 +151,16 @@ export default class Home {
 
   saveReadTo(state: ReadState): void {
     write(path.join(this.dir, 'read.json'), JSON.stringify(state))
+  }
+
+  // How far `picture` has read, for whether pictures are wanted: from the
+  // start the first time, as they may have said so long before.
+  looked(): InboxState {
+    return this._json('looked.json') ?? { since: null, seen: [], taken: [] }
+  }
+
+  saveLooked(state: InboxState): void {
+    write(path.join(this.dir, 'looked.json'), JSON.stringify(state))
   }
 
   // The words `listen` answers to, as written by hand.

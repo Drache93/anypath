@@ -86,7 +86,10 @@ const main = command(
   command(
     'picture',
     summary('Send a picture, over Nostr relays'),
-    footer('A JPEG, PNG or WebP of at most 352 KB, sealed for them like a message.'),
+    footer(
+      'A JPEG, PNG or WebP of at most 352 KB, sealed for them like a message. They have to turn ' +
+        'pictures on for this machine first, and pick the relay.'
+    ),
     arg('<file>', 'the picture'),
     flag('--to [name]', 'who to, if linked with more than one'),
     flag(DIR, DIR_HELP),
@@ -95,12 +98,8 @@ const main = command(
         const home = open(flags)
         const person = choose(home, flags.to)
         const data = fs.readFileSync(args.file) as Uint8Array
-        const failed = await sendPicture(
-          machine(home, false),
-          person,
-          path.basename(args.file),
-          data
-        )
+        const net = internet(home.config()!)
+        const failed = await sendPicture(home, net, person, path.basename(args.file), data)
         if (failed !== null) throw new Problem('Not sent: ' + failed)
       })
   ),

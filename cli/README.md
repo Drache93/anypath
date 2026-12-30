@@ -54,7 +54,9 @@ anypath send --from "build status" "All tests pass"
 
 ### `anypath picture <file>`
 
-Sends a picture (JPEG, PNG or WebP, at most 352 KB) over Nostr relays, in parts that are each sealed for them and signed like a message. ekho shows it in the machine's chat. Nothing is uploaded anywhere else. `--to <name>` as for `send`.
+Sends a picture (JPEG, PNG or WebP, at most 352 KB) over Nostr, in parts that are each sealed for them and signed like a message. ekho shows it in the machine's chat.
+
+It's off until they turn it on in ekho, on this machine's page, by picking the relay for it. Pictures go through that relay and no other, even if this machine is on several or not on that one. Until then nothing is sent, and the command says so. `--to <name>` as for `send`.
 
 ### `anypath ask <text>`
 

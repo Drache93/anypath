@@ -66,7 +66,7 @@ export default class Listener extends EventEmitter {
     this._save()
     if (msg.data !== undefined) {
       if (this.home.moved(person, msg, this.machine.now())) {
-        this.emit('log', person.name + ' has a new address')
+        this.emit('log', person.name + ' said how to reach them')
       }
       return
     }

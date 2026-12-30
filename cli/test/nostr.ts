@@ -9,6 +9,7 @@ import { sendPicture } from '../lib/picture.ts'
 import Problem from '../lib/problem.ts'
 import { read } from '../lib/reading.ts'
 import { parseWords } from '../lib/words.ts'
+import FakeRelay from '../../test/nostr/fake-relay.ts'
 import { FakeTerminal, NostrPhone, RELAY, setupNostr, settle, until } from './fake.ts'
 
 const HOUR = 60 * 60_000
@@ -284,9 +285,13 @@ test('nostr: with the clock wrong, nothing runs, even what comes before all is i
 })
 
 test('nostr: a picture goes in sealed parts, and back together is the same', async (t) => {
-  const { phone, machine, person } = await start(t)
+  const { phone, home, net, now, person } = await start(t)
   const data = new Uint8Array(30_000).map((_, i) => i % 251)
-  t.is(await sendPicture(machine, person, 'night.jpg', data), null)
+  const send = (name: string, data: Uint8Array) =>
+    sendPicture(home, net, person, name, data, { now })
+  phone.hello('phone', [RELAY], RELAY)
+  await settle()
+  t.is(await send('night.jpg', data), null)
   await until(() => phone.messages.length === 3)
   const bodies = phone.messages.map((m) => JSON.parse(m.data.body))
   t.ok(phone.messages.every((m) => m.data.type === 'ekho/picture' && m.text === ''))
@@ -299,8 +304,38 @@ test('nostr: a picture goes in sealed parts, and back together is the same', asy
   )
   const whole = b4a.concat(bodies.sort((a, b) => a.i - b.i).map((b) => b4a.from(b.data, 'base64')))
   t.ok(b4a.equals(whole, data))
-  t.ok(/not a JPEG/.test((await sendPicture(machine, person, 'notes.txt', data))!))
-  t.ok(
-    /bigger than/.test((await sendPicture(machine, person, 'big.png', new Uint8Array(400_000)))!)
-  )
+  t.ok(/not a JPEG/.test((await send('notes.txt', data))!))
+  t.ok(/bigger than/.test((await send('big.png', new Uint8Array(400_000)))!))
 })
+
+test('nostr: a picture goes only once turned on, and only through the relay picked', async (t) => {
+  const { phone, home, net, now, clock, person, relay } = await start(t)
+  const OWN = 'wss://own.example.org'
+  net.relays.set(OWN, new FakeRelay(OWN))
+  phone.carrier.attach(OWN, net.relays.get(OWN)!.connect())
+  await settle()
+  const data = new Uint8Array(20_000)
+  const send = () => sendPicture(home, net, person, 'a.png', data, { now })
+  const parts = (at: FakeRelay) => at.events.filter((e) => to(e) === phone.key).length
+
+  t.ok(/hasn't turned on pictures/.test((await send())!))
+  t.is(parts(relay) + phone.got.length, 0, 'nothing left this machine')
+
+  // Said long before, on a relay the machine isn't on itself.
+  clock.ahead += 1000
+  phone.hello('phone', [RELAY], OWN)
+  await settle()
+  clock.ahead += 40 * 24 * HOUR
+  t.is(await send(), null)
+  t.is(parts(net.relays.get(OWN)!), 2)
+  t.is(parts(relay), 0)
+
+  phone.hello('phone', [RELAY])
+  await settle()
+  t.ok(/hasn't turned on pictures/.test((await send())!), 'off again')
+  t.is(parts(net.relays.get(OWN)!), 2)
+})
+
+function to(event: any): string {
+  return event.tags.find((tag: string[]) => tag[0] === 'p')[1]
+}

@@ -141,7 +141,7 @@ Besides `send`:
 
 Incoming messages carry `at`, when their writer signed them by the writer's own clock, even if that's later than now. A server can hold a message back or send it again, so an app that acts on messages should refuse old ones, and future ones too.
 
-`anypath/ways` has what two ends show each other to begin: `invite` and `parseInvite` for a link with a key and where it reads, and `hello` and `parseHello` for the sealed answer saying how to reach the other.
+`anypath/ways` has what two ends show each other to begin: `invite` and `parseInvite` for a link with a key and where it reads, and `hello` and `parseHello` for the sealed answer saying how to reach the other. A hello may name one relay for `pictures`; without it, none are to be sent.
 
 ## Shared logs
 

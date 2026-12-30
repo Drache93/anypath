@@ -75,10 +75,12 @@ export default class OverNostr extends EventEmitter implements Over {
 
     const now = Math.floor(opts.now() / 1000)
     const state = isNostr(opts.state) ? opts.state : undefined
-    this.where = config.relays.join(', ')
+    const { through } = opts
+    const relays = through === undefined ? config.relays : [through]
+    this.where = relays.join(', ')
     this._net = net
     this._known = (key) => home.person(key) !== null
-    this._relays = config.relays.map((url) => ({
+    this._relays = relays.map((url) => ({
       url,
       wait: 1000,
       timer: null,
@@ -100,6 +102,7 @@ export default class OverNostr extends EventEmitter implements Over {
       since: state !== undefined ? undefined : opts.follow ? now - BACKDATE : now,
       known: this._known,
       only: (key) => {
+        if (through !== undefined) return relays
         const way = home.person(key)?.way
         return way !== undefined && 'relays' in way ? way.relays : []
       },
