@@ -75,6 +75,7 @@ Don't relitigate these without the user.
 | `lib/mentions.ts`     | Mentions in the text, written as each path has them, and read back                                                                               |
 | `lib/keys.ts`         | A key pair, and a key short enough to compare                                                                                                    |
 | `cli/`                | The `anypath` command for machines with no screen, its own package: the only part here that opens sockets                                        |
+| `scripts/pack-cli.sh` | The command as one file npm installs from GitHub; a new version in `cli/package.json` releases it                                                |
 | `lib/log.ts`          | `LogCarrier`: a conversation as a set of replicated Hypercores, one per device in it                                                             |
 | `lib/wave.ts`         | Sound: broadcast, Morse and a small-core replicator                                                                                              |
 | `lib/history.ts`      | `Recorder` (a device's carriers into its own core) and `RemoteCarrier` (another device's carrier, read from its core)                            |

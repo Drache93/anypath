@@ -40,3 +40,14 @@ jobs:
           node_modules/.bin/brittle-bare test/*.ts
       - run: npm install --prefix cli
       - run: npm test --prefix cli
+      # Installed as people do, from the file a release has.
+      - name: The command, installed
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          sh scripts/pack-cli.sh "$COMMIT" "$RUNNER_TEMP"
+          # npm 12 refuses what's not from its registry, unless told.
+          npx --yes npm@12 install --global --allow-remote=all --prefix "$RUNNER_TEMP/installed" "$RUNNER_TEMP/anypath.tgz"
+          cd "$RUNNER_TEMP"
+          ./installed/bin/anypath --help
+          ANYPATH_HOME="$RUNNER_TEMP/home" ./installed/bin/anypath me 2>&1 | grep 'Run: anypath link'

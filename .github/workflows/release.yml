@@ -1,0 +1,31 @@
+name: Release the command
+# A new version in cli/package.json is a release of the `anypath` command: one
+# file that `npm install --global` takes from GitHub (scripts/pack-cli.sh).
+on:
+  push:
+    branches:
+      - main
+permissions: {}
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    name: Release
+    permissions:
+      contents: write
+    steps:
+      - uses: holepunchto/actions/node-base@d506e0e94a8b8f8284eefd8c7fb12a76116e0fd5 # v1
+      - name: Release it, if this version isn't out yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="v$(node -p "require('./cli/package.json').version")"
+          if gh release view "$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "$version is out already"
+            exit 0
+          fi
+          sh scripts/pack-cli.sh "$GITHUB_SHA"
+          gh release create "$version" anypath.tgz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "anypath command $version" --generate-notes
