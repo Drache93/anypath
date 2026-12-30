@@ -56,8 +56,8 @@ export async function sendPicture(
 
   await look(home, net, opts)
   const person = home.person(to.key)
-  const through = person?.pictures
-  if (through === undefined) {
+  const through = person?.pictures?.relay ?? null
+  if (through === null) {
     return to.name + " hasn't turned on pictures from this machine. In ekho: its page, Pictures"
   }
   const machine = new Machine(home, net, { ...opts, through })

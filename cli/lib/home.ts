@@ -19,8 +19,10 @@ export interface Person {
   // When they signed the message that gave `way` (ms): only a newer one
   // replaces it.
   at: number
-  // The one relay they take pictures through, or none for no pictures.
-  pictures?: string
+  // The one relay they take pictures through, or null for no pictures, and when
+  // they signed that. Its own date, by their clock alone: `at` may have moved
+  // on past a hello that a version without pictures took, or be cut to ours.
+  pictures?: { relay: string | null; at: number }
 }
 
 // Someone's message, as `read` keeps it.
@@ -109,14 +111,21 @@ export default class Home {
     this.save(config)
   }
 
-  // Whether a message says where to write to someone from now on, which is
-  // kept if it's newer than what's known.
+  // Whether a message says where to write to someone from now on, or whether they
+  // take pictures: each is kept if it's newer than what's known.
   moved(person: Person, msg: Incoming, now: number): boolean {
     const hello = parseHello(msg.data!)
-    if (hello === null || !this.reaches(hello.way) || msg.at! <= person.at) return false
+    if (hello === null || !this.reaches(hello.way)) return false
+    const at = msg.at!
+    const moved = at > person.at
+    const asked = at > (person.pictures?.at ?? -Infinity)
+    if (!moved && !asked) return false
     // Under the name they were linked by, so nobody takes another's.
-    const { way, pictures } = hello
-    this.keep({ ...person, way, pictures, at: Math.min(msg.at!, now) })
+    this.keep({
+      ...person,
+      ...(moved ? { way: hello.way, at: Math.min(at, now) } : {}),
+      ...(asked ? { pictures: { relay: hello.pictures ?? null, at } } : {})
+    })
     return true
   }
 

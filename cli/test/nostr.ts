@@ -336,6 +336,29 @@ test('nostr: a picture goes only once turned on, and only through the relay pick
   t.is(parts(net.relays.get(OWN)!), 2)
 })
 
+test('nostr: off counts, whatever else read it first, and in whatever order it comes', async (t) => {
+  const { phone, home, net, now, clock, person } = await start(t)
+  const send = () => sendPicture(home, net, person, 'a.png', new Uint8Array(10), { now })
+  // As a `listen` from before pictures leaves it: read, with nothing of them.
+  phone.hello('phone', [RELAY], RELAY)
+  await settle()
+  home.keep({ ...home.person(phone.key)!, at: now() })
+  t.is(await send(), null, 'on')
+  clock.ahead += 2000
+  phone.hello('phone', [RELAY])
+  await settle()
+  home.keep({ ...home.person(phone.key)!, at: now() })
+  t.ok(/hasn't turned on/.test((await send())!), 'off')
+
+  // Their clock ahead of ours, and the newest first.
+  phone.hello('phone', [RELAY], undefined, -20 * 60_000)
+  await settle()
+  await send()
+  phone.hello('phone', [RELAY], RELAY, -10 * 60_000)
+  await settle()
+  t.ok(/hasn't turned on/.test((await send())!), 'still off')
+})
+
 function to(event: any): string {
   return event.tags.find((tag: string[]) => tag[0] === 'p')[1]
 }
