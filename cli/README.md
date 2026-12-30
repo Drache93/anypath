@@ -9,10 +9,10 @@ The other end is an app built on anypath that takes this machine's address, such
 With [npm](https://docs.npmjs.com/downloading-and-installing-node-js-and-npm) on the machine:
 
 ```
-npm install --global bare https://github.com/Drache93/anypath/releases/latest/download/anypath.tgz
+npm install --global --allow-remote=all bare https://github.com/Drache93/anypath/releases/latest/download/anypath.tgz
 ```
 
-It runs on [Bare](https://github.com/holepunchto/bare), which comes with it here. The same line updates it: this machine's key and who it's linked with stay as they are.
+npm 12 takes packages from GitHub only when told to, as here; older ones don't mind being told. It runs on [Bare](https://github.com/holepunchto/bare), which comes with it here. The same line updates it: this machine's key and who it's linked with stay as they are.
 
 ## Usage
 

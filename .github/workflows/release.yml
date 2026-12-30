@@ -15,11 +15,11 @@ jobs:
     name: Release
     permissions:
       contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: holepunchto/actions/node-base@d506e0e94a8b8f8284eefd8c7fb12a76116e0fd5 # v1
       - name: Release it, if this version isn't out yet
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           version="v$(node -p "require('./cli/package.json').version")"
           if gh release view "$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
