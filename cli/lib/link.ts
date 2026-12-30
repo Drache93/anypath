@@ -75,7 +75,9 @@ export async function link(
     machine.on('message', (msg: any) => {
       const hello = msg.data === undefined ? null : parseHello(msg.data)
       if (hello === null || !home.reaches(hello.way)) return
-      hellos.push({ key: msg.from, ...hello, at: Math.min(msg.at, machine.now()) })
+      const { name, way, pictures = null } = hello
+      const at = Math.min(msg.at, machine.now())
+      hellos.push({ key: msg.from, name, way, at, pictures: { relay: pictures, at: msg.at } })
       wake()
     })
     await machine.open()

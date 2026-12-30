@@ -19,6 +19,9 @@ export type Invite = { key: string; name: string } & ({ inbox: string } | NostrW
 export interface Hello {
   name: string
   way: Way
+  // The one relay they take pictures through, if they take any: `way` says
+  // nothing of it, and without this none are to be sent.
+  pictures?: string
 }
 
 const SCHEME = 'anypath://add?'
@@ -64,8 +67,8 @@ export function parseInvite(text: string): Invite | null {
   return isUrl(inbox) && relays.length === 0 ? { key, inbox, name } : null
 }
 
-export function hello({ name, way }: Hello): Data {
-  return { type: HELLO, body: JSON.stringify({ name, way }) }
+export function hello({ name, way, pictures }: Hello): Data {
+  return { type: HELLO, body: JSON.stringify({ name, way, pictures }) }
 }
 
 // Null unless it's a hello with a way that can be used.
@@ -79,7 +82,8 @@ export function parseHello(data: Data): Hello | null {
   }
   const way = parseWay(body?.way)
   if (way === null || typeof body.name !== 'string') return null
-  return { name: cleanName(body.name), way }
+  const said = { name: cleanName(body.name), way }
+  return areRelays([body.pictures]) ? { ...said, pictures: body.pictures } : said
 }
 
 // Only what's needed, checked, as it came from elsewhere.

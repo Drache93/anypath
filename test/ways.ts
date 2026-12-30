@@ -41,6 +41,15 @@ test('a hello says how to reach someone, by push, topic or relays', (t) => {
   }
 })
 
+test('a hello may name the one relay pictures go through', (t) => {
+  const way = { relays: ['wss://a.example.org'] }
+  const said = { name: 'phone', way, pictures: 'wss://b.example.org' }
+  t.alike(parseHello(hello(said)), said)
+  for (const pictures of ['https://b.example.org', '', 5, ['wss://b.example.org'], null]) {
+    t.alike(parseHello(hello({ ...said, pictures: pictures as any })), { name: 'phone', way })
+  }
+})
+
 test('a hello with anything missing or wrong is null', (t) => {
   const way: any = pushWay()
   const bad = [

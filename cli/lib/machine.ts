@@ -30,7 +30,13 @@ export default class Machine extends EventEmitter {
   constructor(
     home: Home,
     net: Net,
-    opts: { now?: () => number; follow?: boolean; linking?: boolean; state?: InboxState } = {}
+    opts: {
+      now?: () => number
+      follow?: boolean
+      linking?: boolean
+      state?: InboxState
+      through?: string
+    } = {}
   ) {
     super()
 
@@ -46,7 +52,8 @@ export default class Machine extends EventEmitter {
       now: this.now,
       follow: opts.follow === true,
       linking: opts.linking === true,
-      state: opts.state
+      state: opts.state,
+      through: opts.through
     }
     this.over =
       'relays' in config
@@ -87,7 +94,7 @@ export default class Machine extends EventEmitter {
   // it by as it goes, before anyone has said it's there.
   async say(
     person: Person,
-    out: Pick<Outgoing, 'text' | 'answering' | 'choices' | 'source'>,
+    out: Pick<Outgoing, 'text' | 'answering' | 'choices' | 'source' | 'data'>,
     going: (id: string) => void = () => {}
   ): Promise<string | null> {
     try {

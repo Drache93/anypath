@@ -13,6 +13,7 @@ import Listener from './lib/listener.ts'
 import Machine from './lib/machine.ts'
 import Internet from './lib/net.ts'
 import Problem from './lib/problem.ts'
+import { sendPicture } from './lib/picture.ts'
 import Prompt from './lib/prompt.ts'
 import { line, read } from './lib/reading.ts'
 import { parseWords } from './lib/words.ts'
@@ -79,6 +80,26 @@ const main = command(
         const person = choose(home, flags.to)
         const source = readSource(flags.from)
         const failed = await machine(home, false).send(person, said(args.text), source)
+        if (failed !== null) throw new Problem('Not sent: ' + failed)
+      })
+  ),
+  command(
+    'picture',
+    summary('Send a picture, over Nostr relays'),
+    footer(
+      'A JPEG, PNG or WebP of at most 352 KB, sealed for them like a message. They have to turn ' +
+        'pictures on for this machine first, and pick the relay.'
+    ),
+    arg('<file>', 'the picture'),
+    flag('--to [name]', 'who to, if linked with more than one'),
+    flag(DIR, DIR_HELP),
+    ({ args, flags }) =>
+      go(async () => {
+        const home = open(flags)
+        const person = choose(home, flags.to)
+        const data = fs.readFileSync(args.file) as Uint8Array
+        const net = internet(home.config()!)
+        const failed = await sendPicture(home, net, person, path.basename(args.file), data)
         if (failed !== null) throw new Problem('Not sent: ' + failed)
       })
   ),

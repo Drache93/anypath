@@ -118,8 +118,8 @@ export class NostrPhone {
     this.carrier.send(peer, { text, data, answering, written: this.now() - ago })
   }
 
-  hello(name = 'phone', relays = [RELAY]) {
-    this.say('', { data: hello({ name, way: { relays } }) })
+  hello(name = 'phone', relays = [RELAY], pictures?: string, ago = 0) {
+    this.say('', { data: hello({ name, way: { relays }, pictures }), ago })
   }
 }
 

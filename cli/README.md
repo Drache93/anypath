@@ -52,6 +52,12 @@ A machine that sends for several things can say which with `--from`, here and wi
 anypath send --from "build status" "All tests pass"
 ```
 
+### `anypath picture <file>`
+
+Sends a picture (JPEG, PNG or WebP, at most 352 KB) over Nostr, in parts that are each sealed for them and signed like a message. ekho shows it in the machine's chat.
+
+It's off until they turn it on in ekho, on this machine's page, by picking the relay for it. Pictures go through that relay and no other, even if this machine is on several or not on that one. Until then nothing is sent, and the command says so. `--to <name>` as for `send`.
+
 ### `anypath ask <text>`
 
 Prints the answer and exits with 0, or with 1 if none came in `--timeout` seconds (600). Give the answers you accept with `-c`, once for each; without any, whatever they write is the answer. An app that knows how shows them as buttons, up to 8 of them if each is at most 40 characters and the message has room; the message lists them too, so any other app works by typing one.

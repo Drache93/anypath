@@ -8,6 +8,8 @@ export interface OverOptions {
   follow: boolean
   // Someone we don't know is about to write.
   linking: boolean
+  // On Nostr: this relay and no other, whatever the machine is on.
+  through?: string
   state?: InboxState
 }
 
