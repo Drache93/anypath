@@ -6,14 +6,13 @@ The other end is an app built on anypath that takes this machine's address, such
 
 ## Installation
 
-It runs on [Bare](https://github.com/holepunchto/bare), from a copy of this repository:
+With [npm](https://docs.npmjs.com/downloading-and-installing-node-js-and-npm) on the machine:
 
 ```
-npm install --global bare
-npm install
-npm install --prefix cli
-npm install --global ./cli
+npm install --global bare https://github.com/Drache93/anypath/releases/latest/download/anypath.tgz
 ```
+
+It runs on [Bare](https://github.com/holepunchto/bare), which comes with it here. The same line updates it: this machine's key and who it's linked with stay as they are.
 
 ## Usage
 
@@ -32,7 +31,7 @@ Asks where messages should go through, then shows this machine's address as a co
 - **Nostr relays**: type one, like `wss://relay.example.org`, or up to five with spaces between. Your phone uses the same ones for this machine, so it must reach them too: a relay only your own network reaches works if both are on it, as long as it has an address starting `wss://` with a certificate both trust. Each machine has its own, so one at home can use your relay and one elsewhere a public one.
 - **An ntfy server**: type its address, like `https://ntfy.example.org`, and an access token if reading from it needs one.
 
-To change it later, `anypath forget` whoever is linked and link again.
+To change it later, run `anypath forget <name>` for whoever is linked, then `anypath link`: it asks for the address only while nobody is.
 
 If your ntfy server lets nobody in by default, others must be able to write to topics starting `up`, which push notifications on phones need too:
 
