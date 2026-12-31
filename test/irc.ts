@@ -247,7 +247,7 @@ test('whois: not while logged out, and nothing else is asked', async (t) => {
   const { carrier } = setup()
   t.alike(await carrier.query('whois', 'ana'), { ok: false, reason: 'IRC_OFFLINE' })
   const { carrier: up } = on()
-  t.alike(await up.query('list', ''), { ok: false, reason: 'UNKNOWN_QUERY' })
+  t.alike(await up.query('names', ''), { ok: false, reason: 'UNKNOWN_QUERY' })
 })
 
 test('whois: a server that never answers times out', async (t) => {
@@ -264,4 +264,55 @@ test('whois: only a nick is asked, never another line', async (t) => {
   t.alike(await carrier.query('whois', 'ana bo'), { ok: false, reason: 'BAD_QUERY' })
   t.alike(await carrier.query('whois', ''), { ok: false, reason: 'BAD_QUERY' })
   t.alike(irc.lines, [])
+})
+
+test("list: the server's channels, the busiest first", async (t) => {
+  const { irc, carrier } = on()
+  const answer = carrier.query('list', '')
+  t.alike(irc.lines, ['LIST'])
+  const all = [
+    { name: '#hills', users: 3, topic: 'Walks' },
+    { name: '#town', users: 40, topic: '' }
+  ]
+  irc.emit('channels', all)
+  t.alike(await answer, { ok: true, value: [all[1], all[0]] })
+  t.is(all[0].name, '#hills', "the client's own list stays as it was")
+})
+
+test('list: only so much of a large server', async (t) => {
+  const { irc, carrier } = on()
+  const answer = carrier.query('list', '')
+  irc.emit(
+    'channels',
+    Array.from({ length: 5000 }, (_, i) => ({ name: '#c' + i, users: i, topic: 'x'.repeat(390) }))
+  )
+  const { value } = (await answer) as { value: { name: string; topic: string }[] }
+  t.is(value.length, 200)
+  t.is(value[0].name, '#c4999')
+  t.is(value[0].topic.length, 100)
+})
+
+test('list: not while logged out, and one that never comes times out', async (t) => {
+  const { carrier } = setup()
+  t.alike(await carrier.query('list', ''), { ok: false, reason: 'IRC_OFFLINE' })
+  const slow = new IrcCarrier({ timeout: 20 })
+  const irc = new FakeIrc('dom')
+  slow.attach(irc)
+  irc.welcome()
+  t.alike(await slow.query('list', ''), { ok: false, reason: 'TIMEOUT' })
+})
+
+test('leaving a channel forgets who was only seen there', (t) => {
+  const { carrier, irc } = on()
+  irc.emit('names', '#hills', ['dom', 'mira', 'petko'])
+  irc.emit('names', '#town', ['petko'])
+  irc.emit('message', { from: 'ana', to: '#hills', text: 'hi', direct: false })
+  irc.emit('part', { nick: 'dom', channel: '#hills' })
+  t.alike(
+    carrier.peers().map((p) => [p.name, p.detail.channels]),
+    [
+      ['petko', ['#town']],
+      ['ana', []]
+    ]
+  )
 })

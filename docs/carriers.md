@@ -26,7 +26,7 @@ Several of them have a `toJSON()`. Save what it gives, and pass it as `state` on
 - It reaches anyone with a nick while logged in. Nobody can see every nick, so one that isn't online fails on the server, not here.
 - Some servers have a bridge to a mesh, and show its users as `name|mt` (Meshtastic), `name|mc` (MeshCore) or `name|bc` (Bitchat). `peers()` says which in `detail.network`. Writing to that nick writes to them.
 - It doesn't check a message's length or split it: that's the client's. A bridge may take less than 400 bytes.
-- `query('whois', nick)` asks the server about someone, and gives up after `timeout` (15 s).
+- `query('whois', nick)` asks the server about someone, and `query('list', '')` for its channels: the 200 busiest, each `{ name, users, topic }`. They give up after `timeout` (15 s, 25 s for a list).
 
 ## Direct connections
 

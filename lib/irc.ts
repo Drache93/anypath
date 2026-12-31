@@ -6,6 +6,7 @@ import type {
   CarrierState,
   Irc,
   IrcMessage,
+  Listed,
   Outgoing,
   Peer,
   Reach,
@@ -15,6 +16,13 @@ import type {
 
 // What may follow WHOIS: one nick, no masks, lists or channels.
 const NICK = /^[^\s,*?!@#:][^\s,*?!@]{0,63}$/
+
+// How many channels are listed, and how much of each one's topic: some
+// servers have tens of thousands.
+const LISTED = 200
+const TOPIC = 100
+// A long list comes slower than one answer. Less than a RemoteCarrier waits.
+const LIST_TIMEOUT = 25_000
 
 const CAPS: Caps = {
   // Longer text is split into several lines. Onto a mesh, a bridge
@@ -54,6 +62,7 @@ export default class IrcCarrier extends EventEmitter {
   now: () => number
   // How long to wait for the server to answer a query.
   timeout: number
+  listTimeout: number
   irc: Irc | null
 
   _nicks: Map<string, Nick>
@@ -66,6 +75,7 @@ export default class IrcCarrier extends EventEmitter {
     this.caps = CAPS
     this.now = opts.now ?? Date.now
     this.timeout = opts.timeout ?? 15_000
+    this.listTimeout = opts.timeout ?? LIST_TIMEOUT
     this.irc = null
 
     this._nicks = new Map()
@@ -92,7 +102,8 @@ export default class IrcCarrier extends EventEmitter {
         this.emit('update')
       },
       part: ({ nick, channel }: { nick: string; channel: string }) => {
-        this._nick(nick).channels.delete(channel)
+        if (nick.toLowerCase() === irc.nick.toLowerCase()) this._left(channel)
+        else this._nick(nick).channels.delete(channel)
         this.emit('update')
       },
       quit: ({ nick }: { nick: string }) => {
@@ -174,28 +185,57 @@ export default class IrcCarrier extends EventEmitter {
   }
 
   // `whois` a nick: what the server says of them, null if there's no such
-  // nick.
+  // nick. `list`: the server's channels, the busiest first and no more than
+  // LISTED of them, as another device keeps the answer in its history.
   query(name: string, arg: string): Promise<Answer> {
-    if (name !== 'whois') return Promise.resolve({ ok: false, reason: 'UNKNOWN_QUERY' })
-    if (!this.live()) return Promise.resolve({ ok: false, reason: 'IRC_OFFLINE' })
+    const irc = this.irc
+    if (name === 'whois') {
+      if (!this.live()) return refused('IRC_OFFLINE')
+      if (irc!.whois === undefined) return refused('UNKNOWN_QUERY')
+      // A nick and nothing else: no spaces or line breaks to start another line.
+      if (!NICK.test(arg)) return refused('BAD_QUERY')
+      const wanted = arg.toLowerCase()
+      return this._answer(
+        'whois',
+        (nick: string, info: unknown) =>
+          nick.toLowerCase() === wanted ? { ok: true, value: info } : null,
+        () => irc!.whois!(arg)
+      )
+    }
+    if (name === 'list') {
+      if (!this.live()) return refused('IRC_OFFLINE')
+      if (irc!.list === undefined) return refused('UNKNOWN_QUERY')
+      return this._answer(
+        'channels',
+        (all: Listed[]) => ({ ok: true, value: busiest(all) }),
+        () => irc!.list!(),
+        this.listTimeout
+      )
+    }
+    return refused('UNKNOWN_QUERY')
+  }
+
+  // Ask, and wait for the first `event` that `read` takes for the answer.
+  _answer(
+    event: string,
+    read: (...args: any[]) => Answer | null,
+    ask: () => void,
+    timeout = this.timeout
+  ): Promise<Answer> {
     const irc = this.irc!
-    if (irc.whois === undefined) return Promise.resolve({ ok: false, reason: 'UNKNOWN_QUERY' })
-    // A nick and nothing else: no spaces or line breaks to start another line.
-    if (!NICK.test(arg)) return Promise.resolve({ ok: false, reason: 'BAD_QUERY' })
-    const wanted = arg.toLowerCase()
     return new Promise((resolve) => {
       const done = (answer: Answer) => {
         clearTimeout(timer)
-        irc.off('whois', got)
+        irc.off(event, got)
         resolve(answer)
       }
       const got = (...args: unknown[]) => {
-        const [nick, info] = args as [string, unknown]
-        if (nick.toLowerCase() === wanted) done({ ok: true, value: info })
+        const answer = read(...args)
+        if (answer !== null) done(answer)
       }
-      const timer = setTimeout(() => done({ ok: false, reason: 'TIMEOUT' }), this.timeout)
-      irc.on('whois', got)
-      irc.whois!(arg)
+      const timer = setTimeout(() => done({ ok: false, reason: 'TIMEOUT' }), timeout)
+      irc.on(event, got)
+      ask()
     })
   }
 
@@ -218,6 +258,15 @@ export default class IrcCarrier extends EventEmitter {
     return seen
   }
 
+  // Out of a channel, nobody says who's still in it: those only seen there
+  // are forgotten.
+  _left(channel: string): void {
+    for (const [key, nick] of this._nicks) {
+      nick.channels.delete(channel)
+      if (nick.channels.size === 0 && nick.spoke === null) this._nicks.delete(key)
+    }
+  }
+
   _nick(name: string): Nick {
     const key = name.toLowerCase()
     let nick = this._nicks.get(key)
@@ -236,6 +285,18 @@ const SUFFIX: Record<string, string> = { mt: 'meshtastic', mc: 'meshcore', bc: '
 function networkOf(nick: string): string {
   const bar = nick.lastIndexOf('|')
   return (bar === -1 ? undefined : SUFFIX[nick.slice(bar + 1).toLowerCase()]) ?? 'irc'
+}
+
+function busiest(all: Listed[]): Listed[] {
+  return all
+    .slice()
+    .sort((a, b) => b.users - a.users)
+    .slice(0, LISTED)
+    .map(({ name, users, topic }) => ({ name, users, topic: [...topic].slice(0, TOPIC).join('') }))
+}
+
+function refused(reason: string): Promise<Answer> {
+  return Promise.resolve({ ok: false, reason })
 }
 
 function fail(sent: Sent, reason: string): Sent {
