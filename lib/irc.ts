@@ -21,6 +21,8 @@ const NICK = /^[^\s,*?!@#:][^\s,*?!@]{0,63}$/
 // servers have tens of thousands.
 const LISTED = 200
 const TOPIC = 100
+// A long list comes slower than one answer. Less than a RemoteCarrier waits.
+const LIST_TIMEOUT = 25_000
 
 const CAPS: Caps = {
   // Longer text is split into several lines. Onto a mesh, a bridge
@@ -60,6 +62,7 @@ export default class IrcCarrier extends EventEmitter {
   now: () => number
   // How long to wait for the server to answer a query.
   timeout: number
+  listTimeout: number
   irc: Irc | null
 
   _nicks: Map<string, Nick>
@@ -72,6 +75,7 @@ export default class IrcCarrier extends EventEmitter {
     this.caps = CAPS
     this.now = opts.now ?? Date.now
     this.timeout = opts.timeout ?? 15_000
+    this.listTimeout = opts.timeout ?? LIST_TIMEOUT
     this.irc = null
 
     this._nicks = new Map()
@@ -204,7 +208,8 @@ export default class IrcCarrier extends EventEmitter {
       return this._answer(
         'channels',
         (all: Listed[]) => ({ ok: true, value: busiest(all) }),
-        () => irc!.list!()
+        () => irc!.list!(),
+        this.listTimeout
       )
     }
     return refused('UNKNOWN_QUERY')
@@ -214,7 +219,8 @@ export default class IrcCarrier extends EventEmitter {
   _answer(
     event: string,
     read: (...args: any[]) => Answer | null,
-    ask: () => void
+    ask: () => void,
+    timeout = this.timeout
   ): Promise<Answer> {
     const irc = this.irc!
     return new Promise((resolve) => {
@@ -227,7 +233,7 @@ export default class IrcCarrier extends EventEmitter {
         const answer = read(...args)
         if (answer !== null) done(answer)
       }
-      const timer = setTimeout(() => done({ ok: false, reason: 'TIMEOUT' }), this.timeout)
+      const timer = setTimeout(() => done({ ok: false, reason: 'TIMEOUT' }), timeout)
       irc.on(event, got)
       ask()
     })
