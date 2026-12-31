@@ -2,7 +2,7 @@ import fs from 'fs'
 import b4a from 'b4a'
 import { renderUnicodeCompact } from 'uqr'
 import { keys, shortKey } from 'anypath/keys'
-import { invite, parseHello } from 'anypath/ways'
+import { invite, parseHello, parseInvite } from 'anypath/ways'
 import connect from '../lib/relays.js'
 
 // How long a relay's messages get to be opened.
@@ -22,9 +22,10 @@ const [step, file, ...rest] = process.argv.slice(2)
 if (step === 'start') {
   const [name, ...relays] = rest
   const { secret, key } = keys()
+  const link = invite({ key, relays, name })
+  if (parseInvite(link) === null) throw new Error('give one to five relays, each as wss://…')
   const state = { secret: b4a.toString(secret, 'hex'), relays }
   fs.writeFileSync(file, JSON.stringify(state) + '\n', { mode: 0o600, flag: 'wx' })
-  const link = invite({ key, relays, name })
   console.log(link)
   console.log(renderUnicodeCompact(link))
   console.log('key', shortKey(key))

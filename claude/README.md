@@ -14,7 +14,9 @@ You need [Node](https://nodejs.org) 22.18 or newer, ekho on your phone, and a No
 
    ```
    git clone https://github.com/Drache93/anypath
-   cd anypath/claude
+   cd anypath
+   npm install
+   cd claude
    npm install
    npm run build
    ```
@@ -47,9 +49,9 @@ Chats already open get it once they're restarted.
 ## What to know
 
 - `link.json`, `plugin/address.json` and the zip hold the plugin's key. Whoever has it can message you as Claude, so keep them to yourself. Git leaves them out.
-- A message has the chat's name and what Claude asks, in its own words. For a command it's Claude's description of it, never the command.
-- A relay sees that something was sent to your phone's key, and when. It can't read it.
-- To stop it, remove the contact in ekho.
+- A message has the chat's title, or its folder and the start of what you last wrote, and what Claude asks. For a command it's Claude's description of it, never the command.
+- A relay sees your computer's internet address, and that it sent something to your phone's key, and when. It can't read it.
+- To stop it, uninstall the plugin and remove the contact in ekho.
 
 ## Tests
 

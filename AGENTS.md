@@ -74,7 +74,7 @@ Don't relitigate these without the user.
 | `lib/label.ts`        | Whether a few words can be shown whole: a choice, a source                                                                                       |
 | `lib/mentions.ts`     | Mentions in the text, written as each path has them, and read back                                                                               |
 | `lib/keys.ts`         | A key pair, and a key short enough to compare                                                                                                    |
-| `cli/`                | The `anypath` command for machines with no screen, its own package: the only part here that opens sockets                                        |
+| `cli/`                | The `anypath` command for machines with no screen, its own package; it and `claude/` alone open sockets                                          |
 | `scripts/pack-cli.sh` | The command as one file npm installs from GitHub; a new version in `cli/package.json` releases it                                                |
 | `claude/`             | A Claude plugin that messages a phone when a chat waits, its own package, on Node; never commit its key (`link.json`, `address.json`)            |
 | `lib/log.ts`          | `LogCarrier`: a conversation as a set of replicated Hypercores, one per device in it                                                             |

@@ -10,6 +10,10 @@ let waiting = null
 try {
   const event = JSON.parse(fs.readFileSync(0, 'utf8'))
   const home = path.join(os.tmpdir(), 'claude-nudge-' + os.userInfo().uid)
+  // Others on this computer can write beside it: one of theirs isn't used.
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 })
+  const { uid, mode } = fs.lstatSync(home)
+  if (uid !== os.userInfo().uid || (mode & 0o077) !== 0) throw new Error('not our folder')
   waiting = new Waiting(path.join(home, event.session_id))
   // For tests: how long to wait before nudging.
   const wait = process.env.NUDGE_WAIT

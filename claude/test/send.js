@@ -53,9 +53,10 @@ test('a phone is linked by the key it shows, and no other', async (t) => {
   const out = path.join(dir, 'address.json')
 
   const tool = 'tools/link.js'
-  const made = await run([tool, 'start', state, 'Claude waiting', relay.url])
-  // Read from the state: ways take only wss, and this is a test's own relay.
+  const made = await run([tool, 'start', state, 'Claude waiting', 'wss://relay.example'])
+  // Links take only wss, and this is a test's own relay.
   const { secret } = JSON.parse(fs.readFileSync(state, 'utf8'))
+  fs.writeFileSync(state, JSON.stringify({ secret, relays: [relay.url] }))
   const { key } = keys(new Uint8Array(Buffer.from(secret, 'hex')))
   t.ok(made.said.includes(shortKey(key)))
 
@@ -102,6 +103,28 @@ test('the address made is one ekho takes', async (t) => {
   const invite = parseInvite(said.split('\n')[0])
   t.alike(invite.relays, relays)
   t.is(invite.name, 'Claude waiting')
+})
+
+test('a relay ekho would refuse makes no key', async (t) => {
+  const state = path.join(folder(t), 'link.json')
+  for (const relays of [[], ['relay.example'], Array(6).fill('wss://a.example')]) {
+    const { code } = await run(['tools/link.js', 'start', state, 'Claude', ...relays])
+    t.not(code, 0)
+    t.absent(fs.existsSync(state))
+  }
+})
+
+test('a folder others can write in is not used', async (t) => {
+  const dir = folder(t)
+  const home = path.join(dir, 'claude-nudge-' + os.userInfo().uid)
+  fs.mkdirSync(home)
+  fs.chmodSync(home, 0o777)
+  const env = { PATH: process.env.PATH, TMPDIR: dir, NUDGE_WAIT: '50' }
+  await run(['plugin/dist/hook.mjs'], {
+    env,
+    input: JSON.stringify({ session_id: 's1', cwd: '/x', ...PERMISSION })
+  })
+  t.alike(fs.readdirSync(home), [])
 })
 
 async function serve(t, { refuse = false, delay = 0 } = {}) {
