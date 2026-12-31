@@ -82,6 +82,7 @@ The limits for Bluetooth and sound are estimates until they're measured between 
 - **Things a group shares**, such as its picture and everyone's name. Whoever has the group's secret sees the newest, even if they're never online together: [docs/rooms.md](docs/rooms.md).
 - **What you missed.** A device of yours that stayed on, a Raspberry Pi say, keeps what it heard and gives it to the others: [docs/history.md](docs/history.md).
 - **Messages from a server or a script** to your phone, and your answers back, with the `anypath` command: [cli](cli/README.md).
+- **A message when Claude needs you**, with a plugin for it: [claude](claude/README.md).
 
 ## Install
 

@@ -1,0 +1,14 @@
+{
+  "name": "anypath",
+  "description": "This folder, once it's built and linked with your phone",
+  "owner": {
+    "name": "Dominic Cassidy"
+  },
+  "plugins": [
+    {
+      "name": "nudge",
+      "source": "./plugin",
+      "description": "Tells your phone, in ekho, when a Claude chat is waiting for you"
+    }
+  ]
+}

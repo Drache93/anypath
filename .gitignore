@@ -1,3 +1,8 @@
 node_modules
 package-lock.json
 coverage
+# The Claude plugin, built and linked: all but the first hold its key.
+claude/plugin/dist
+claude/plugin/address.json
+claude/link.json
+claude/*.zip

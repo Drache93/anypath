@@ -76,6 +76,7 @@ Don't relitigate these without the user.
 | `lib/keys.ts`         | A key pair, and a key short enough to compare                                                                                                    |
 | `cli/`                | The `anypath` command for machines with no screen, its own package: the only part here that opens sockets                                        |
 | `scripts/pack-cli.sh` | The command as one file npm installs from GitHub; a new version in `cli/package.json` releases it                                                |
+| `claude/`             | A Claude plugin that messages a phone when a chat waits, its own package, on Node; never commit its key (`link.json`, `address.json`)            |
 | `lib/log.ts`          | `LogCarrier`: a conversation as a set of replicated Hypercores, one per device in it                                                             |
 | `lib/wave.ts`         | Sound: broadcast, Morse and a small-core replicator                                                                                              |
 | `lib/history.ts`      | `Recorder` (a device's carriers into its own core) and `RemoteCarrier` (another device's carrier, read from its core)                            |
@@ -109,6 +110,7 @@ npm run test:node   # brittle on Node 22.18+
 npm run lint        # prettier --check . && lunte
 npm run typecheck   # tsc --noEmit, cli included
 npm install --prefix cli && npm test --prefix cli
+npm install --prefix claude && npm run build --prefix claude && npm test --prefix claude
 ```
 
 ## Next steps

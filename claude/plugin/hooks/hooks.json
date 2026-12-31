@@ -1,0 +1,94 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.mjs\"",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.mjs\"",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.mjs\"",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.mjs\"",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.mjs\"",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "ElicitationResult": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.mjs\"",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.mjs\"",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.mjs\"",
+            "async": true
+          }
+        ]
+      }
+    ]
+  }
+}
