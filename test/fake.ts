@@ -165,6 +165,10 @@ export class FakeIrc extends EventEmitter {
   whois(nick: string): void {
     this.lines.push('WHOIS ' + nick)
   }
+
+  list(): void {
+    this.lines.push('LIST')
+  }
 }
 
 // A Hypercore stand-in with JSON values, as history cores and outboxes use:

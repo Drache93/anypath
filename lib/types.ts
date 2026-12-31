@@ -298,6 +298,15 @@ export interface Irc extends EventEmitter {
   privmsg(target: string, text: string): void
   action(target: string, text: string): void
   whois?(nick: string): void
+  // Ask for the server's channels: one `channels` event with them all.
+  list?(): void
+}
+
+// A channel as the server lists it.
+export interface Listed {
+  name: string
+  users: number
+  topic: string
 }
 
 export interface IrcMessage {
